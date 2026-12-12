@@ -75,6 +75,34 @@ const serverSessions = new Map();
 // Rate limit tracker for in-game chat: Map<uid, { count: number, resetAt: number }>
 const userChatRateLimit = new Map();
 
+// Periodic memory cleanup: evicts stale/finished sessions older than 2 hours and expired rate limit entries
+const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+const CLEANUP_INTERVAL_MS = 15 * 60 * 1000;
+
+const cleanupTimer = setInterval(() => {
+  const now = Date.now();
+  // 1. Evict expired chat rate limits
+  for (const [uid, record] of userChatRateLimit.entries()) {
+    if (now > record.resetAt) {
+      userChatRateLimit.delete(uid);
+    }
+  }
+
+  // 2. Evict old or finished in-memory sessions (authoritatively saved in Firestore)
+  for (const [sessionId, session] of serverSessions.entries()) {
+    const updatedMs = session.updatedAt ? new Date(session.updatedAt).getTime() : 0;
+    const isStale = now - updatedMs > SESSION_TTL_MS;
+    const isEnded = session.status === 'finished' || session.status === 'abandoned';
+    if (isStale || (isEnded && now - updatedMs > 10 * 60 * 1000)) {
+      serverSessions.delete(sessionId);
+    }
+  }
+}, CLEANUP_INTERVAL_MS);
+
+if (cleanupTimer.unref) {
+  cleanupTimer.unref();
+}
+
 /**
  * Retrieves a session from in-memory cache or authoritatively restores from Firestore.
  */
@@ -482,12 +510,13 @@ export function setupGameSocketHandlers(io, socket, db, admin, isProduction, ver
       const socketRoom = `game_room:${sessionId}`;
       io.to(socketRoom).emit('game:session_state', getSafeSessionPayload(session));
 
-      // If started and Doodle Guess, emit secret word privately to drawer
+      // If started and Doodle Guess, emit secret word privately to all active sockets of the drawer
       if (session.status === 'active' && session.gameType === 'guess-from-doodle' && session.secretWord) {
         const drawerId = session.state.drawerId;
-        const drawerSocket = Array.from(io.sockets.sockets.values()).find((s) => s.data.uid === drawerId);
-        if (drawerSocket) {
-          drawerSocket.emit('game:secret_word', { secretWord: session.secretWord });
+        for (const s of io.sockets.sockets.values()) {
+          if (s.data?.uid === drawerId) {
+            s.emit('game:secret_word', { secretWord: session.secretWord });
+          }
         }
       }
 
@@ -501,7 +530,7 @@ export function setupGameSocketHandlers(io, socket, db, admin, isProduction, ver
   // 4. Authoritative Move Action
   socket.on('game:move', async (payload, callback) => {
     try {
-      const { sessionId, actionType, cellIndex, col, from, to, promotion, actionId } = payload || {};
+      const { sessionId, cellIndex, col, from, to, promotion, actionId } = payload || {};
       const session = serverSessions.get(sessionId);
 
       if (!session) {
@@ -932,9 +961,10 @@ export function setupGameSocketHandlers(io, socket, db, admin, isProduction, ver
           session.players[nextGuesser].role = 'guesser';
           session.currentTurnPlayerId = nextDrawer;
 
-          const drawerSocket = Array.from(io.sockets.sockets.values()).find((s) => s.data.uid === nextDrawer);
-          if (drawerSocket) {
-            drawerSocket.emit('game:secret_word', { secretWord: newSecret });
+          for (const s of io.sockets.sockets.values()) {
+            if (s.data?.uid === nextDrawer) {
+              s.emit('game:secret_word', { secretWord: newSecret });
+            }
           }
         }
 

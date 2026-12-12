@@ -13,6 +13,7 @@
 import { create } from 'zustand';
 import {
   collection,
+  getDocFromServer,
   doc,
   setDoc,
   updateDoc,
@@ -24,7 +25,8 @@ import {
   serverTimestamp,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
+import { OfflineQueue } from './offlineQueue';
 import { soundEngine } from './sounds';
 import { useAuthStore } from './store';
 import {
@@ -32,6 +34,56 @@ import {
   requestOneSignalPermission,
   initOneSignal,
 } from './oneSignal';
+
+// Firestore persists the actual records. Only store the event ID for a deferred
+// push, never a second copy of a mutation or the message text.
+let activeOutbox: { sender: string; pair: string; enqueue: (eventId: string, target: string) => void } | null = null;
+
+export function connectNotificationOutbox(pair: string, sender: string) {
+  const key = 'duo_push_v1:' + JSON.stringify([pair, sender]);
+  const queue = new OfflineQueue(key);
+  let closed = false;
+  let timer: number | undefined;
+  let delay = 1500;
+  const replay = async () => {
+    window.clearTimeout(timer);
+    if (closed || !navigator.onLine) return;
+    queue.reload();
+    await queue.replay(async item => {
+      if (closed || auth.currentUser?.uid !== sender) return false;
+      if (Date.now() - item.createdAt > 86400000) return true;
+      const snap = await getDocFromServer(doc(db, 'couples', pair, 'notifications', item.clientId));
+      const record = snap.data();
+      if (!record) return Date.now() - item.createdAt > 60000;
+      if (record.senderId !== sender || record.read) return true;
+      if (closed || auth.currentUser?.uid !== sender) return false;
+      const result = await sendOneSignalPush({
+        coupleId: pair, targetUserId: item.payload.target, eventId: item.clientId,
+        type: record.type, title: record.title, body: record.body,
+        deepLink: record.deepLink || '/', metadata: record.metadata,
+      });
+      return result.requestAccepted || result.reason === 'zero_recipients';
+    });
+    if (!closed && queue.getQueueLength()) {
+      timer = window.setTimeout(replay, delay);
+      delay = Math.min(60000, delay * 2);
+    } else delay = 1500;
+  };
+  const outbox = { pair, sender, enqueue(eventId: string, target: string) {
+    queue.reload();
+    queue.enqueue({ type: 'notification', clientId: eventId, payload: { target } });
+    void replay();
+  }};
+  activeOutbox = outbox;
+  window.addEventListener('online', replay);
+  void replay();
+  return () => {
+    closed = true;
+    window.clearTimeout(timer);
+    window.removeEventListener('online', replay);
+    if (activeOutbox === outbox) activeOutbox = null;
+  };
+}
 
 export type NotificationType =
   | 'message'
@@ -456,8 +508,9 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
     },
 
     sendNotification: async (params) => {
+      if (useAuthStore.getState().isDemoMode) return;
       const { coupleId, senderId, senderName, type, title, body, deepLink, metadata } = params;
-      const notifDocId = `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const notifDocId = crypto.randomUUID();
 
       // 1. INSTANT DISPATCH VIA ONESIGNAL (0ms DELAY - NON-BLOCKING)
       try {
@@ -469,7 +522,10 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
           (authState.couple as any)?.members?.find((m: string) => m !== senderId);
 
         if (targetUserId && targetUserId !== senderId) {
-          void sendOneSignalPush({
+          const outbox = activeOutbox;
+          const canRetry = type !== 'call' && type !== 'quick_love' && outbox?.sender === senderId && outbox.pair === coupleId;
+          if (!navigator.onLine && canRetry) outbox.enqueue(notifDocId, targetUserId);
+          else void sendOneSignalPush({
             coupleId,
             targetUserId,
             title,
@@ -478,7 +534,10 @@ export const useNotificationStore = create<NotificationStoreState>((set, get) =>
             deepLink,
             metadata,
             eventId: notifDocId,
+          }).then(result => {
+            if (canRetry && !result.requestAccepted && result.reason !== 'zero_recipients') outbox.enqueue(notifDocId, targetUserId);
           }).catch((err) => {
+            if (canRetry) outbox.enqueue(notifDocId, targetUserId);
             console.warn('[OneSignal] Push dispatch notice:', err);
           });
         }

@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+  uploadAttachment,
   validateAttachmentFile,
   sanitizeFileName,
   formatFileSize,
   getAttachmentType,
+  getFriendlyStorageErrorMessage,
   MAX_VIDEO_SIZE_BYTES,
   MAX_DOCUMENT_SIZE_BYTES,
 } from './attachments';
@@ -69,4 +71,31 @@ describe('Attachment Validation and Utilities', () => {
     expect(formatFileSize(1024)).toBe('1 KB');
     expect(formatFileSize(1024 * 1024 * 3.5)).toBe('3.5 MB');
   });
+
+  it('maps storage errors to friendly, retryable messages', () => {
+    expect(getFriendlyStorageErrorMessage({ code: 'storage/canceled' })).toBe('Upload was cancelled.');
+    expect(getFriendlyStorageErrorMessage({ code: 'storage/quota-exceeded' })).toContain('quota exceeded');
+    expect(getFriendlyStorageErrorMessage({ code: 'storage/unauthorized' })).toContain('Permission denied');
+    expect(getFriendlyStorageErrorMessage({ code: 'storage/retry-limit-exceeded' })).toContain('retry to continue');
+    expect(getFriendlyStorageErrorMessage(new Error('Failed to fetch'))).toContain('Network connection interrupted');
+  });
+});
+
+it('keeps demo documents local and preserves their MIME type', async () => {
+  const file = new File(['hello'], 'note.txt', { type: 'text/plain' });
+  const result = await uploadAttachment('demo', 'chat', 'msg', file, 'me', { localOnly: true });
+  expect(result.url).toBe('data:text/plain;base64,aGVsbG8=');
+  expect(result.path).toMatch(/^inline\//);
+});
+
+it('stops a cancelled upload before processing the file', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await expect(uploadAttachment('demo', 'chat', 'msg', new File(['a'], 'a.txt'), 'me',
+    { localOnly: true, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('rejects photos larger than the advertised limit', () => {
+  const photo = { name: 'huge.jpg', size: 26 * 1024 * 1024, type: 'image/jpeg' } as File;
+  expect(validateAttachmentFile(photo).valid).toBe(false);
 });

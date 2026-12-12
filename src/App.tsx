@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useScopeChange } from './lib/useScopeChange';
+import { useEffect, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Shell } from './app/Shell';
+import { PwaUpdatePrompt } from './app/PwaUpdatePrompt';
 import { LoginPage } from './features/auth/LoginPage';
 import { PairScreen } from './features/auth/PairScreen';
 import { WidgetView } from './features/widget/WidgetView';
@@ -12,14 +14,26 @@ import {
   INITIAL_PARTNER,
 } from './lib/store';
 import { startRealtimeRouter } from './lib/realtime';
-import { onAuthChange, getProfile, db, checkRedirectAuth } from './lib/firebase';
-import { usePartnerProfile, useMessageDeliverySync, usePartnerTyping, sendMessage, forceFirestoreReconnect } from './lib/firestore';
+import {
+  onAuthChange,
+  ensureProfileExists,
+  db,
+  checkRedirectAuthWithError,
+} from './lib/firebase';
+import {
+  usePartnerProfile,
+  useMessageDeliverySync,
+  usePartnerTyping,
+  sendMessage,
+  forceFirestoreReconnect,
+  findCoupleForMember,
+} from './lib/firestore';
 import { useNotificationStore, clearAndroidAndPwaBadges } from './lib/notifications';
 import { initOneSignal } from './lib/oneSignal';
 import { soundEngine } from './lib/sounds';
-import { doc, getDoc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
-import { ThemeProvider } from './lib/theme';
+import { ThemeProvider } from './lib/ThemeProvider';
 import { AvLoadingScreen } from './components/AvLoadingScreen';
 
 const queryClient = new QueryClient({
@@ -46,7 +60,10 @@ function AppInner() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<any>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [coupleResolving, setCoupleResolving] = useState<boolean>(false);
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(null);
   const [coupleInfo, setCoupleInfo] = useState<{ inviteCode: string; locked: boolean; members: string[] } | null>(null);
+  const authRunIdRef = useRef<number>(0);
 
   // Check if opened as standalone desktop/mobile widget
   const isWidgetMode = typeof window !== 'undefined' && window.location.search.includes('widget=true');
@@ -67,100 +84,207 @@ function AppInner() {
   }, [setIsDemoMode, setCouple, setCurrentUser, setPartnerUser]);
 
   useEffect(() => {
-    checkRedirectAuth().catch((err) => console.warn('[Auth] Redirect check error:', err));
+    checkRedirectAuthWithError()
+      .then(({ error }) => {
+        if (error) setAuthRedirectError(error);
+      })
+      .catch((err) => console.warn('[Auth] Redirect check error:', err));
   }, []);
 
   // Listen for Firebase auth state changes
   useEffect(() => {
     const unsub = onAuthChange(async (user) => {
+      const runId = ++authRunIdRef.current;
+      const isCurrentRun = () => authRunIdRef.current === runId;
+
       setFirebaseUser(user);
       if (user) {
+        setAuthRedirectError(null);
         setIsDemoMode(false);
-        const profile = await getProfile(user.uid);
-        if (profile) {
-          setUserProfile(profile);
-          setCurrentUser({
-            id: profile.uid,
-            displayName: profile.displayName || user.displayName || 'Aryan',
-            realDisplayName: profile.displayName || user.displayName || 'Aryan',
-            avatarUrl: profile.avatarUrl || user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}`,
-            theme: (profile.theme as any) || 'hazard',
-            moodStatus: profile.moodStatus || 'Welcome to AV ✨',
-          });
+        try {
+          // Idempotent, deduplicated profile lookup/creation — never overwrites coupleId
+          const profile = await ensureProfileExists(user);
+          if (!isCurrentRun()) return;
 
-          if (profile.coupleId) {
-            // Check couple doc in Firestore
-            const cSnap = await getDoc(doc(db, 'couples', profile.coupleId));
-            if (cSnap.exists()) {
-              const cData = cSnap.data();
-              const isLocked = Boolean(cData.locked || (cData.members && cData.members.length >= 2));
-              setCoupleInfo({
-                inviteCode: cData.inviteCode,
-                locked: isLocked,
-                members: cData.members || [],
-              });
-              setCouple({
-                id: profile.coupleId,
-                inviteCode: cData.inviteCode,
-                locked: isLocked,
-                createdAt: new Date().toISOString(),
-                nicknames: cData.nicknames || {},
-              });
-            } else {
-              setCouple(null);
-              setCoupleInfo(null);
-            }
-          } else {
-            setCouple(null);
-            setCoupleInfo(null);
-          }
-        } else {
-          // Fresh profile
-          const initialDisplayName = user.displayName || (user.email ? user.email.split('@')[0] : 'Partner');
-          const initialAvatar = user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}`;
-          setUserProfile({ uid: user.uid, coupleId: null });
+          const fallbackName =
+            profile?.displayName ||
+            user.displayName ||
+            (user.email ? user.email.split('@')[0] : 'Partner');
+          const fallbackAvatar =
+            profile?.avatarUrl ||
+            user.photoURL ||
+            `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}`;
+
+          setUserProfile(profile || { uid: user.uid, coupleId: null });
           setCurrentUser({
             id: user.uid,
-            displayName: initialDisplayName,
-            realDisplayName: initialDisplayName,
-            avatarUrl: initialAvatar,
-            theme: 'hazard',
-            moodStatus: 'Welcome to AV ✨',
+            displayName: fallbackName,
+            realDisplayName: fallbackName,
+            avatarUrl: fallbackAvatar,
+            timezone: profile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+            quietHoursStart: profile?.quietHoursStart || '23:00',
+            quietHoursEnd: profile?.quietHoursEnd || '07:00',
+            theme: (profile?.theme as any) || 'hazard',
+            moodStatus: profile?.moodStatus || 'Welcome to AV ✨',
           });
-          setDoc(
-            doc(db, 'profiles', user.uid),
-            {
-              uid: user.uid,
-              displayName: initialDisplayName,
-              avatarUrl: initialAvatar,
-              coupleId: null,
-              createdAt: serverTimestamp(),
-            },
-            { merge: true }
-          ).catch((e: any) => console.warn('[Auth] Error writing fresh profile doc:', e));
-          setCouple(null);
-          setCoupleInfo(null);
+
+          let resolvedCoupleId = profile?.coupleId || null;
+
+          if (resolvedCoupleId) {
+            try {
+              const cSnap = await getDoc(doc(db, 'couples', resolvedCoupleId));
+              if (!isCurrentRun()) return;
+
+              if (cSnap.exists()) {
+                const cData = cSnap.data();
+                const isLocked = Boolean(cData.locked || (cData.members && cData.members.length >= 2));
+                setCoupleInfo({
+                  inviteCode: cData.inviteCode,
+                  locked: isLocked,
+                  members: cData.members || [],
+                });
+                setCouple({
+                  id: resolvedCoupleId,
+                  inviteCode: cData.inviteCode,
+                  locked: isLocked,
+                  createdAt: new Date().toISOString(),
+                  nicknames: cData.nicknames || {},
+                });
+              } else {
+                resolvedCoupleId = null;
+              }
+            } catch (coupleErr) {
+              // Transient offline/network error — keep userProfile.coupleId so the
+              // real-time onSnapshot listener below recovers automatically once online.
+              console.warn('[Auth] Couple fetch notice (will retry via listener):', coupleErr);
+            }
+          }
+
+          // Recover couple membership automatically if profile.coupleId was missing/wiped
+          if (!resolvedCoupleId) {
+            try {
+              const recovered = await findCoupleForMember(user.uid);
+              if (!isCurrentRun()) return;
+
+              if (recovered) {
+                setUserProfile((prev: any) => ({ ...(prev || { uid: user.uid }), coupleId: recovered.id }));
+                setCoupleInfo({
+                  inviteCode: recovered.inviteCode,
+                  locked: recovered.locked,
+                  members: recovered.members,
+                });
+                setCouple({
+                  id: recovered.id,
+                  inviteCode: recovered.inviteCode,
+                  locked: recovered.locked,
+                  createdAt: new Date().toISOString(),
+                  nicknames: recovered.nicknames || {},
+                });
+                // Self-heal profile.coupleId in Firestore
+                setDoc(
+                  doc(db, 'profiles', user.uid),
+                  { coupleId: recovered.id },
+                  { merge: true }
+                ).catch((e) => console.warn('[Auth] Profile coupleId repair notice:', e));
+              } else {
+                setCouple(null);
+                setCoupleInfo(null);
+              }
+            } catch (recoverErr) {
+              console.warn('[Auth] Couple membership recovery notice:', recoverErr);
+            }
+          }
+        } catch (err) {
+          console.warn('[Auth] Error loading profile during auth change:', err);
+          if (isCurrentRun()) {
+            const fallbackName =
+              user.displayName || (user.email ? user.email.split('@')[0] : 'Partner');
+            setCurrentUser({
+              id: user.uid,
+              displayName: fallbackName,
+              realDisplayName: fallbackName,
+              avatarUrl:
+                user.photoURL ||
+                `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}`,
+            });
+          }
         }
       } else {
         import('./lib/oneSignal').then(({ logoutOneSignal }) => logoutOneSignal().catch(() => {}));
-        if (!isDemoMode) {
+        if (!useAuthStore.getState().isDemoMode) {
+          setUserProfile(null);
           setCouple(null);
           setCoupleInfo(null);
         }
       }
-      setAuthLoading(false);
+
+      if (isCurrentRun()) {
+        setAuthLoading(false);
+      }
     });
 
     return () => unsub();
-  }, [setCurrentUser, setCouple, isDemoMode, setIsDemoMode]);
+  }, [setCurrentUser, setCouple, setIsDemoMode]);
+
+  // Watch the signed-in user's profile in real-time so transient offline misses
+  // during startup automatically recover their coupleId as soon as Firestore connects
+  useEffect(() => {
+    if (!firebaseUser?.uid || isDemoMode) return;
+
+    const unsub = onSnapshot(
+      doc(db, 'profiles', firebaseUser.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const pData = snap.data();
+          const current = useAuthStore.getState().currentUser;
+          if (current.id === firebaseUser.uid) {
+            const quietHoursStart = pData.quietHoursStart || '23:00';
+            const quietHoursEnd = pData.quietHoursEnd || '07:00';
+            const timezone = pData.timezone || current.timezone;
+            if (current.quietHoursStart !== quietHoursStart || current.quietHoursEnd !== quietHoursEnd || current.timezone !== timezone) {
+              useAuthStore.getState().setCurrentUser({ quietHoursStart, quietHoursEnd, timezone });
+            }
+          }
+          setUserProfile((prev: any) => {
+            if (
+              prev &&
+              prev.coupleId === pData.coupleId &&
+              prev.displayName === pData.displayName &&
+              prev.theme === pData.theme
+            ) {
+              return prev;
+            }
+            return pData;
+          });
+        }
+      },
+      (error) => {
+        console.warn('[App] Profile listener notice:', error);
+      }
+    );
+
+    return () => unsub();
+  }, [firebaseUser?.uid, isDemoMode]);
+
+  if (useScopeChange(userProfile?.coupleId)) {
+    setCoupleResolving(Boolean(userProfile?.coupleId && !userProfile.coupleId.startsWith('demo')));
+  }
 
   // If user has coupleId, watch couple doc in real-time
   useEffect(() => {
-    if (!userProfile?.coupleId || userProfile.coupleId.startsWith('demo')) return;
+    if (!userProfile?.coupleId || userProfile.coupleId.startsWith('demo')) {
+      return;
+    }
+
+    const fallbackTimer = setTimeout(() => {
+      setCoupleResolving(false);
+    }, 5000);
 
     const unsub = onSnapshot(
       doc(db, 'couples', userProfile.coupleId),
       (snap) => {
+        clearTimeout(fallbackTimer);
+        setCoupleResolving(false);
         if (snap.exists()) {
           const cData = snap.data();
           const isLocked = Boolean(cData.locked || (cData.members && cData.members.length >= 2));
@@ -179,11 +303,16 @@ function AppInner() {
         }
       },
       (error) => {
+        clearTimeout(fallbackTimer);
+        setCoupleResolving(false);
         console.warn('[App] Couple listener error:', error);
       }
     );
 
-    return () => unsub();
+    return () => {
+      clearTimeout(fallbackTimer);
+      unsub();
+    };
   }, [userProfile?.coupleId, setCouple]);
 
   // Immediate partner UID fallback from couple members
@@ -363,9 +492,14 @@ function AppInner() {
     );
   }
 
-  // Loading state while checking credentials
-  if (authLoading && !isDemoMode) {
-    return <AvLoadingScreen />;
+  // Loading state while checking credentials or resolving an already-linked couple
+  if ((authLoading || (firebaseUser && userProfile?.coupleId && !coupleInfo && coupleResolving)) && !isDemoMode) {
+    return (
+      <>
+        <AvLoadingScreen />
+        <PwaUpdatePrompt autoUpdate={true} />
+      </>
+    );
   }
 
   // Not logged in and not in demo mode -> Show Login Screen!
@@ -373,7 +507,11 @@ function AppInner() {
     return (
       <QueryClientProvider client={queryClient}>
         <LoginPage
-          onSuccess={() => setIsDemoMode(false)}
+          initialError={authRedirectError}
+          onSuccess={() => {
+            setAuthRedirectError(null);
+            setIsDemoMode(false);
+          }}
           onEnterDemo={() => {
             setIsDemoMode(true);
             setCurrentUser(DEMO_ALEX);
@@ -386,6 +524,7 @@ function AppInner() {
             });
           }}
         />
+        <PwaUpdatePrompt autoUpdate={true} />
       </QueryClientProvider>
     );
   }
@@ -415,9 +554,22 @@ function AppInner() {
               createdAt: new Date().toISOString(),
             });
           }}
-          onPaired={(coupleId?: string) => {
+          onPaired={(coupleId?: string, pairedData?: { inviteCode: string; locked: boolean; members?: string[] }) => {
             if (coupleId) {
-              setUserProfile((prev: any) => ({ ...prev, coupleId }));
+              setUserProfile((prev: any) => ({ ...(prev || { uid: firebaseUser.uid }), coupleId }));
+              if (pairedData) {
+                setCoupleInfo({
+                  inviteCode: pairedData.inviteCode,
+                  locked: pairedData.locked,
+                  members: pairedData.members || [firebaseUser.uid],
+                });
+                setCouple({
+                  id: coupleId,
+                  inviteCode: pairedData.inviteCode,
+                  locked: pairedData.locked,
+                  createdAt: new Date().toISOString(),
+                });
+              }
             }
           }}
           onSignOut={() => {
@@ -430,6 +582,7 @@ function AppInner() {
             setIsDemoMode(false);
           }}
         />
+        <PwaUpdatePrompt autoUpdate={true} />
       </QueryClientProvider>
     );
   }
@@ -438,6 +591,7 @@ function AppInner() {
   return (
     <QueryClientProvider client={queryClient}>
       <Shell />
+      <PwaUpdatePrompt autoUpdate={false} />
     </QueryClientProvider>
   );
 }

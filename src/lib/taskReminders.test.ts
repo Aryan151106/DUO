@@ -132,3 +132,67 @@ describe('Task Reminders Engine', () => {
     expect(rem).toBeLessThanOrEqual(600); // 10 minutes = 600s
   });
 });
+
+describe('Scheduled reminder occurrences', () => {
+  const now = Date.parse('2026-12-02T12:00:00Z');
+  const makeTask = (id: string): TaskItem => ({
+    id, couple_id: 'pair', title: id, status: 'todo', task_date: '2026-12-02',
+    assigned_to: 'a', created_by: 'a', updated_at: '2026-12-02',
+    reminders: [{ id: 'r', minutesBefore: 0, targetUserId: 'both', remindAt: new Date(now).toISOString() }],
+  });
+  const store = useTaskReminderStore.getState;
+  beforeEach(() => useTaskReminderStore.setState({ activeBanner: null, pending: [] }));
+
+  it('fires exactly once again at the snooze deadline', () => {
+    const task = makeTask('snooze');
+    const run = (minutes: number) => checkAndFireDueTaskReminders([task], 'a', 'UTC', new Date(now + minutes * 60000));
+    run(0);
+    expect(store().activeBanner?.taskId).toBe('snooze');
+    store().dismissBanner();
+    task.reminderSnoozes = { a: { r: new Date(now + 600000).toISOString() } };
+    run(9);
+    expect(store().activeBanner).toBeNull();
+    run(10);
+    expect(store().activeBanner?.taskId).toBe('snooze');
+    store().dismissBanner();
+    run(11);
+    expect(store().activeBanner).toBeNull();
+  });
+  it('does not snooze the other recipient', () => {
+    const task = makeTask('recipient');
+    task.reminderSnoozes = { a: { r: new Date(now + 600000).toISOString() } };
+    checkAndFireDueTaskReminders([task], 'b', 'UTC', new Date(now));
+    expect(store().activeBanner?.taskId).toBe('recipient');
+  });
+  it('queues simultaneous reminders without overwriting the first', () => {
+    checkAndFireDueTaskReminders([makeTask('one'), makeTask('two')], 'a', 'UTC', new Date(now));
+    expect(store().activeBanner?.taskId).toBe('one');
+    store().dismissBanner();
+    expect(store().activeBanner?.taskId).toBe('two');
+  });
+  it('delivers a quiet-hours reminder when the app first opens just after quiet hours', () => {
+    const task = makeTask('wake-after-quiet');
+    checkAndFireDueTaskReminders([task], 'a', 'UTC', new Date(now + 3605000), '11:00', '13:00');
+    expect(store().activeBanner?.taskId).toBe('wake-after-quiet');
+  });
+
+  it('does not replay an old reminder outside the delivery window', () => {
+    const task = makeTask('stale');
+    checkAndFireDueTaskReminders([task], 'a', 'UTC', new Date(now + 4800000), '11:00', '13:00');
+    expect(store().activeBanner).toBeNull();
+  });
+
+  it('does not hold an urgent reminder during quiet hours', () => {
+    const task = { ...makeTask('urgent'), priority: 'urgent' as const };
+    checkAndFireDueTaskReminders([task], 'a', 'UTC', new Date(now), '11:00', '13:00');
+    expect(store().activeBanner?.taskId).toBe('urgent');
+  });
+
+  it('delivers a deferred reminder after quiet hours', () => {
+    const task = makeTask('quiet');
+    checkAndFireDueTaskReminders([task], 'a', 'UTC', new Date(now), '11:00', '13:00');
+    expect(store().activeBanner).toBeNull();
+    checkAndFireDueTaskReminders([task], 'a', 'UTC', new Date(now + 3600000), '11:00', '13:00');
+    expect(store().activeBanner?.taskId).toBe('quiet');
+  });
+});

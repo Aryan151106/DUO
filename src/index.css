@@ -2,10 +2,31 @@
 @tailwind components;
 @tailwind utilities;
 
+@font-face {
+  font-family: "Luckiest Guy";
+  src: url("./assets/fonts/luckiest-guy-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "DynaPuff";
+  src: url("./assets/fonts/dynapuff-latin-wght-normal.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Fredoka";
+  src: url("./assets/fonts/fredoka-latin-wght-normal.woff2") format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+
 :root {
   /* Reusable Font Variables */
-  --font-display: "Bungee", "Fredoka", sans-serif;
-  --font-heading: "Spicy Rice", "Fredoka", cursive, sans-serif;
+  --font-display: "Luckiest Guy", "Fredoka", sans-serif;
+  --font-heading: "DynaPuff", "Fredoka", cursive, sans-serif;
   --font-ui: "Fredoka", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-emoji: "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
 
@@ -313,6 +334,20 @@ button:focus-visible {
 .btn.a { background: var(--a); color: var(--on); }
 .btn.c { background: var(--c); color: #fff; }
 .btn.d { background: var(--d); color: var(--on); }
+
+/* Horizontal scrolling tab bar */
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.tabs::-webkit-scrollbar {
+  display: none;
+}
 
 /* 2. CHIPS (.chip) */
 .chip {
@@ -1873,10 +1908,10 @@ h1, h2, h3, .fat {
   font-family: var(--font-display);
 }
 body {
-  font-weight: 600;
+  font-weight: 500;
 }
-.btn, .chip, .nv {
-  font-family: var(--font-ui);
+.btn, .chip, .nv, .duo-action {
+  font-family: var(--font-heading);
   font-weight: 600;
 }
 
@@ -1944,14 +1979,14 @@ body {
 
 /* Big Display Numbers */
 .big {
-  font-family: 'Rubik Mono One', sans-serif;
+  font-family: var(--font-display);
   font-size: clamp(64px, 16vw, 130px);
   line-height: 1;
   text-align: center;
   animation: wob 2s infinite;
 }
 .pts {
-  font-family: 'Bungee', sans-serif;
+  font-family: var(--font-display);
   font-size: 64px;
 }
 
@@ -2172,7 +2207,7 @@ body {
 
 #lt {
   margin-top: 14px;
-  font-family: 'Bungee', var(--font-hand), sans-serif;
+  font-family: var(--font-display);
   font-size: 18px;
   color: var(--ink);
   letter-spacing: 0.5px;
@@ -2244,28 +2279,137 @@ body {
   }
 }
 
-/* Google Fonts Material Symbols */
-.material-symbols-rounded {
-  font-family: 'Material Symbols Rounded', sans-serif;
-  font-weight: normal;
-  font-style: normal;
-  font-size: 20px;
-  line-height: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  letter-spacing: normal;
-  text-transform: none;
-  white-space: nowrap;
-  word-wrap: normal;
-  direction: ltr;
-  -webkit-font-feature-settings: 'liga';
-  -webkit-font-smoothing: antialiased;
-  user-select: none;
-  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+
+
+
+/* Keep six labels readable without lifting the active tab into the composer. */
+@media (max-width: 420px) {
+  nav.mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: 0.83fr 1.17fr 0.82fr 1fr 1.17fr 1.08fr;
+    padding-inline: 5px;
+    gap: 4px;
+  }
+  nav.mobile-bottom-nav .nv.on {
+    transform: translateY(-3px) !important;
+    outline-offset: -4px;
+    outline-width: 1px;
+    box-shadow: 1px 3px 0 var(--shadow-color) !important;
+  }
+  nav.mobile-bottom-nav .nv > span { font-size: clamp(10px, 3vw, 11px); }
 }
 
-.material-symbols-rounded.filled {
-  font-variation-settings: 'FILL' 1, 'wght' 500, 'GRAD' 0, 'opsz' 24;
+/* Seven tracks can be narrower than the minimum height of a square day. */
+@media (max-width: 540px) {
+  .cal { gap: 3px; }
+  .cal .dy {
+    width: 100%;
+    min-width: 0;
+    aspect-ratio: auto;
+    padding: 2px;
+    border-radius: 10px !important;
+  }
+  .cal .dy > :first-child { justify-content: center; }
 }
 
+/* Paper stickers sit behind the controls. Only their artwork moves. */
+.stk span { opacity: .12; animation: none; }
+.stk span:nth-child(odd) { left: -14px !important; rotate: -14deg; }
+.stk span:nth-child(even) { left: auto !important; right: -12px; rotate: 17deg; }
+.duo-sticker {
+  display: inline-block; vertical-align: middle; margin-left: .23em;
+  width: 1.06em; height: 1.06em; rotate: 11deg; pointer-events: none;
+  filter: drop-shadow(1px 2px 0 #15151c);
+}
+.sticker-eye { transform-box: fill-box; transform-origin: center; }
+.duo-action, .bucket-toggle {
+  min-height: 38px; min-width: 38px; border: 2px solid var(--border);
+  border-radius: 13px; font-weight: 700; cursor: pointer;
+}
+.duo-action { padding: 5px 12px; background: var(--accent); color: var(--on); box-shadow: 2px 2px var(--shadow-color); }
+.bucket-toggle { background: var(--surface); color: var(--text) !important; }
+.together-tabs.tabs { flex-wrap: wrap; overflow: visible; gap: 8px; }
+.together-tabs .chip { min-height: 40px; padding: 6px 11px; }
+.together-tabs .chip:nth-child(odd) { rotate: -1deg; }
+.together-tabs .chip:nth-child(even) { rotate: 1.2deg; }
+@media (max-width: 540px) {
+  .stk span { opacity: .065; }
+  .part > .ph { flex-wrap: wrap; gap: 6px; padding: 10px 12px; }
+  .part > .ph > :first-child { flex-basis: 100%; gap: 10px; }
+  .part > .ph > :last-child { width: 100%; gap: 10px; justify-content: flex-end; }
+  .part > .ph .btn { min-height: 38px; margin-right: auto; }
+  .together-tabs.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .together-tabs .chip { padding: 5px 3px; font-size: 12px; justify-content: center; }
+  .together-tabs .chip:last-child:nth-child(odd) { grid-column: span 2; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .duo-sticker { animation: sticker-land .54s ease-out; }
+  .sticker-eye { animation: cheeky-wink .52s .45s; }
+  h1:hover .duo-sticker { animation: happy-wobble .48s; }
+  .nv.on i { animation: sticker-land .43s ease-out; }
+  .chip.on svg, .bucket-toggle[aria-expanded=true] svg { animation: happy-wobble .42s; }
+  .ph:hover .ic svg, .duo-action:hover { animation: happy-wobble .46s; }
+  .ph:active .ic svg { scale: 1.14 .8; }
+}
+@keyframes cheeky-wink {
+  0%, 90%, 100% { transform: scaleY(1); }
+  35%, 60% { transform: scaleY(.14); }
+}
+@keyframes happy-wobble {
+  20% { transform: rotate(-15deg); }
+  45% { transform: rotate(12deg) scale(1.08); }
+  70% { transform: rotate(-6deg); }
+}
+@keyframes sticker-land {
+  0% { transform: translateY(-5px) rotate(-25deg) scale(.74); }
+  38% { transform: translateY(2px) scale(1.19,.74); }
+  67% { transform: translateY(-3px) rotate(9deg) scale(.93,1.15); }
+  85% { transform: rotate(-5deg); }
+  100% { transform: none; }
+}
+
+@media (max-width: 640px) {
+  .settings-tabs { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); overflow: visible; }
+  .settings-tabs [role=tab] { padding: 5px; min-height: 40px; font: 600 12px var(--font-ui); gap: 5px; justify-content: center; white-space: normal; }
+  .settings-tabs [role=tab]:last-child { grid-column: span 2; }
+  .settings-tabs [role=tab]:nth-child(2n) { rotate: .75deg; }
+  .settings-tabs [role=tab]:nth-child(2n+1) { rotate: -.75deg; }
+}
+
+/* Loose lettering on titles, compact rounded type on small controls. */
+h1.font-display, .hd h1, .font-display .u {
+  font-weight: 400;
+  letter-spacing: .045em;
+  font-synthesis: none;
+}
+h1.font-display .u { font-size: 1.1em; }
+.nv > span { font-family: var(--font-ui); font-weight: 600; }
+.font-numeric, .tabular-nums { font-variant-numeric: tabular-nums; }
+input, textarea, select, .font-body { font-family: var(--font-ui); }
+
+/* Let attachments fill a stable bubble even before metadata loads. */
+.m.chat-media {
+  width: 23rem;
+  min-width: 0;
+  padding: 7px;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.chat-media .chat-files { color: var(--text); }
+.chat-files button[data-single="true"] { aspect-ratio: auto; }
+.chat-files button[data-single="true"] img {
+  height: auto;
+  max-height: min(48dvh, 25rem);
+  object-fit: contain;
+  transform: none;
+}
+
+@container (max-width: 275px) {
+  .chat-files .chat-document { flex-direction: column; align-items: stretch; }
+  .chat-document > :last-child { justify-content: flex-end; }
+}
+.chat-media .chat-files + p { padding-inline: 6px; }
+[data-mode="dark"] .m.me { background: color-mix(in srgb, var(--partner-a) 60%, #15151a); color: #fff; }
+[data-mode="dark"] :is(button, a, label)[class~="bg-[var(--accent)]"] {
+  color: #19191c;
+}

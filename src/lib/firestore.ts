@@ -1,9 +1,11 @@
+import { useScopeChange } from './useScopeChange';
 /**
  * Firestore data layer — real-time hooks for all Duo collections.
  *
  * Each hook returns live data via Firestore onSnapshot listeners,
  * which automatically sync across devices with offline persistence.
  */
+import { FieldPath } from 'firebase/firestore';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   collection,
@@ -182,15 +184,108 @@ export async function createCouple(userId: string): Promise<{ coupleId: string; 
 }
 
 /**
+ * Recover an existing couple membership for a user whose profile.coupleId
+ * may be missing or out of sync.
+ */
+export async function findCoupleForMember(
+  userId: string
+): Promise<{ id: string; inviteCode: string; locked: boolean; members: string[]; nicknames?: Record<string, string> } | null> {
+  if (!userId) return null;
+  const memberQuery = query(
+    collection(db, 'couples'),
+    where('members', 'array-contains', userId)
+  );
+  const memberSnap = await getDocs(memberQuery);
+  if (memberSnap.empty) return null;
+
+  // Prefer locked (paired) couple if more than one doc exists
+  const sorted = [...memberSnap.docs].sort((a, b) => {
+    const aLocked = Boolean(a.data().locked || (a.data().members?.length ?? 0) >= 2);
+    const bLocked = Boolean(b.data().locked || (b.data().members?.length ?? 0) >= 2);
+    return Number(bLocked) - Number(aLocked);
+  });
+
+  const match = sorted[0];
+  const data = match.data();
+  const isLocked = Boolean(data.locked || (data.members && data.members.length >= 2));
+
+  return {
+    id: match.id,
+    inviteCode: data.inviteCode || '',
+    locked: isLocked,
+    members: data.members || [],
+    nicknames: data.nicknames || {},
+  };
+}
+
+/**
+ * Attempts to find a couple the user already belongs to and ensures
+ * profiles/{userId}.coupleId is linked to it.
+ */
+export async function recoverAndRelinkCouple(userId: string) {
+  const existing = await findCoupleForMember(userId);
+  if (!existing) return null;
+  try {
+    await setDoc(doc(db, 'profiles', userId), { coupleId: existing.id }, { merge: true });
+  } catch (err) {
+    console.warn('[Firestore] Could not persist recovered coupleId:', err);
+  }
+  return existing;
+}
+
+/**
  * Join an existing couple using an invite code.
  */
 export async function joinCoupleByCode(userId: string, code: string): Promise<{ success: boolean; coupleId?: string; error?: string }> {
-  // Find couple with this invite code
-  const q = query(collection(db, 'couples'), where('inviteCode', '==', code.toUpperCase()));
+  const cleanCode = code.trim().toUpperCase();
+  if (!userId) {
+    return { success: false, error: 'Please sign in again before entering an invite code.' };
+  }
+  if (!cleanCode) {
+    return { success: false, error: 'Please enter an invite code.' };
+  }
+
+  // 1. Check if the caller is already a member of a couple with this invite code (even if already locked)
+  let existingLockedDoc: { id: string; inviteCode?: string } | null = null;
+  try {
+    const memberSnap = await getDocs(
+      query(collection(db, 'couples'), where('members', 'array-contains', userId))
+    );
+    const existingMemberDoc = memberSnap.docs.find(
+      (d) => (d.data().inviteCode || '').toUpperCase() === cleanCode
+    );
+    if (existingMemberDoc) {
+      const coupleId = existingMemberDoc.id;
+      await setDoc(doc(db, 'profiles', userId), { coupleId }, { merge: true });
+      return { success: true, coupleId };
+    }
+    const anyLocked = memberSnap.docs.find(
+      (d) => Boolean(d.data().locked || (d.data().members?.length ?? 0) >= 2)
+    );
+    if (anyLocked) {
+      existingLockedDoc = { id: anyLocked.id, inviteCode: anyLocked.data().inviteCode };
+    }
+  } catch (err) {
+    console.warn('[Firestore] Member couple check notice:', err);
+  }
+
+  // 2. Find an open (unlocked) couple with this invite code (satisfies Firestore security rules)
+  const q = query(
+    collection(db, 'couples'),
+    where('inviteCode', '==', cleanCode),
+    where('locked', '==', false)
+  );
   const snap = await getDocs(q);
 
   if (snap.empty) {
-    return { success: false, error: 'Invalid invite code. Please check and try again.' };
+    if (existingLockedDoc) {
+      return {
+        success: false,
+        error:
+          'Your account is already paired to an existing space with a different code. Tap "Reconnect Existing Space" below or check your code.',
+      };
+    }
+    return { success: false, error: 'Invalid or already-used invite code. Please check with your partner.' };
   }
 
   const coupleDoc = snap.docs[0];
@@ -254,7 +349,7 @@ export async function joinCoupleWithCode(a: string, b: string): Promise<{ id: st
 
 export function onCoupleChange(coupleId: string, callback: (data: DocumentData | undefined) => void) {
   if (!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main') {
-    return () => {};
+    return () => { };
   }
   return onSnapshot(
     doc(db, 'couples', coupleId),
@@ -272,11 +367,12 @@ export function onCoupleChange(coupleId: string, callback: (data: DocumentData |
 export function usePeriodTracker(coupleId: string | null) {
   const [tracker, setTracker] = useState<PeriodTracker | null>(null);
 
+  if (useScopeChange(coupleId)) {
+    setTracker(null);
+  }
+
   useEffect(() => {
-    if (!coupleId || coupleId === 'couple-duo-main') {
-      setTracker(null);
-      return;
-    }
+    if (!coupleId || coupleId === 'couple-duo-main') return;
     return onSnapshot(
       doc(db, 'couples', coupleId),
       (snapshot) => {
@@ -303,10 +399,15 @@ export async function updatePeriodTracker(coupleId: string, tracker: PeriodTrack
  */
 export function useTasks(coupleId: string | null) {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!(!coupleId || coupleId.startsWith('demo')));
+
+  if (useScopeChange(coupleId)) {
+    setTasks([]);
+    setLoading(!(!coupleId || coupleId.startsWith('demo')));
+  }
 
   useEffect(() => {
-    if (!coupleId || coupleId.startsWith('demo')) { setLoading(false); return; }
+    if (!coupleId || coupleId.startsWith('demo')) return;
 
     const q = query(
       collection(db, 'couples', coupleId, 'tasks'),
@@ -433,14 +534,15 @@ export function mapDocToChatMessage(d: any): ChatMessage {
  */
 export function useMessages(coupleId: string | null, limitCount?: number) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!(!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main'));
+
+  if (useScopeChange(coupleId)) {
+    setMessages([]);
+    setLoading(!(!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main'));
+  }
 
   useEffect(() => {
-    if (!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main') {
-      setMessages([]);
-      setLoading(false);
-      return;
-    }
+    if (!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main') return;
 
     const messagesCol = collection(db, 'couples', coupleId, 'messages');
     const boundedLimit = typeof limitCount === 'number' && limitCount > 0 ? limitCount : 100;
@@ -463,7 +565,7 @@ export function useMessages(coupleId: string | null, limitCount?: number) {
     // Bounded query for recent messages only (never reads entire historical collection)
     const q = query(messagesCol, orderBy('createdAt', 'desc'), limit(boundedLimit));
 
-    let unsubscribe = () => {};
+    let unsubscribe = () => { };
     try {
       unsubscribe = onSnapshot(
         q,
@@ -483,7 +585,10 @@ export function useMessages(coupleId: string | null, limitCount?: number) {
       );
     } catch (err) {
       console.error('[Firestore] useMessages subscribe error:', err);
-      setLoading(false);
+      // Surface setup failure after subscription setup finishes, unless replaced.
+      let active = true;
+      queueMicrotask(() => { if (active) setLoading(false); });
+      return () => { active = false; };
     }
 
     return () => {
@@ -517,7 +622,7 @@ export function usePaginatedMessages(
 ): UsePaginatedMessagesResult {
   const [liveMessages, setLiveMessages] = useState<ChatMessage[]>([]);
   const [fetchedHistory, setFetchedHistory] = useState<ChatMessage[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!(!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main'));
   const [isLoadingEarlier, setIsLoadingEarlier] = useState(false);
   const [hasMoreInFirestore, setHasMoreInFirestore] = useState(true);
   const [unlockedDaysCount, setUnlockedDaysCount] = useState(1);
@@ -526,30 +631,30 @@ export function usePaginatedMessages(
   const oldestDocCursorRef = useRef<QueryDocumentSnapshot | null>(null);
   const isFetchingPageRef = useRef(false);
 
-  // Reset pagination state when coupleId changes
   useEffect(() => {
-    setLiveMessages([]);
-    setFetchedHistory([]);
-    setUnlockedDaysCount(1);
-    setEarliestDayLimit(100);
-    setHasMoreInFirestore(true);
     oldestDocCursorRef.current = null;
     isFetchingPageRef.current = false;
   }, [coupleId]);
 
+  if (useScopeChange(coupleId)) {
+    setLiveMessages([]);
+    setLoading(!(!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main'));
+    setFetchedHistory([]);
+    setUnlockedDaysCount(1);
+    setEarliestDayLimit(100);
+    setHasMoreInFirestore(true);
+    setIsLoadingEarlier(false);
+  }
+
   useEffect(() => {
-    if (!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main') {
-      setLiveMessages([]);
-      setLoading(false);
-      return;
-    }
+    if (!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main') return;
 
     const messagesCol = collection(db, 'couples', coupleId, 'messages');
     // Bounded live listener: listens to newest 50 messages only (never scans full collection)
     const liveQuery = query(messagesCol, orderBy('createdAt', 'desc'), limit(50));
 
     // Run non-blocking background backfill for legacy documents lacking createdAt
-    backfillLegacyMessageTimestamps(coupleId).catch(() => {});
+    backfillLegacyMessageTimestamps(coupleId).catch(() => { });
 
     const handleSnapshot = (snapshot: any) => {
       const items: ChatMessage[] = snapshot.docs.map(mapDocToChatMessage);
@@ -567,7 +672,7 @@ export function usePaginatedMessages(
       setLoading(false);
     };
 
-    let unsubscribe = () => {};
+    let unsubscribe = () => { };
     try {
       unsubscribe = onSnapshot(
         liveQuery,
@@ -587,7 +692,10 @@ export function usePaginatedMessages(
       );
     } catch (err) {
       console.error('[Firestore] usePaginatedMessages listener error:', err);
-      setLoading(false);
+      // Surface setup failure after subscription setup finishes, unless replaced.
+      let active = true;
+      queueMicrotask(() => { if (active) setLoading(false); });
+      return () => { active = false; };
     }
 
     return () => {
@@ -685,7 +793,7 @@ export function usePaginatedMessages(
         setEarliestDayLimit(100);
         // Pre-fetch next page in the background if running low on loaded days
         if (startIndex <= 1 && hasMoreInFirestore) {
-          fetchOlderPage().catch(() => {});
+          fetchOlderPage().catch(() => { });
         }
         await new Promise((resolve) => setTimeout(resolve, 80));
         return;
@@ -1019,6 +1127,11 @@ export async function addTask(coupleId: string, task: Omit<TaskItem, 'id' | 'cre
   return addDoc(collection(db, 'couples', coupleId, 'tasks'), sanitized);
 }
 
+export async function snoozeTaskReminder(coupleId: string, taskId: string, userId: string, reminderId: string, until: string) {
+  const ref = doc(db, 'couples', coupleId, 'tasks', taskId);
+  await updateDoc(ref, new FieldPath('reminderSnoozes', userId, reminderId), until, 'updatedAt', serverTimestamp());
+}
+
 export async function updateTask(coupleId: string, taskId: string, updates: Partial<TaskItem>) {
   const sanitized = cleanUndefined({
     ...updates,
@@ -1045,7 +1158,7 @@ export async function forceFirestoreReconnect(): Promise<void> {
     try {
       await disableNetwork(db);
       await enableNetwork(db);
-    } catch {}
+    } catch { }
   } finally {
     setTimeout(() => {
       isReconnecting = false;
@@ -1219,11 +1332,12 @@ export function useCoupleInfo(coupleId: string | null) {
 export function usePartnerProfile(coupleId: string | null, currentUserId: string | null) {
   const [partner, setPartner] = useState<DocumentData | null>(null);
 
+  if (useScopeChange(JSON.stringify([coupleId, currentUserId]))) {
+    setPartner(null);
+  }
+
   useEffect(() => {
-    if (!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main' || !currentUserId) {
-      setPartner(null);
-      return;
-    }
+    if (!coupleId || coupleId.startsWith('demo') || coupleId === 'couple-duo-main' || !currentUserId) return;
 
     let unsubPartner: (() => void) | null = null;
 
@@ -1299,13 +1413,15 @@ export async function updateCoupleNickname(coupleId: string, partnerId: string, 
  */
 export function useCalendarEvents(coupleId: string | null) {
   const [events, setEvents] = useState<CalendarEvent[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!(!coupleId || coupleId === 'couple-duo-main'));
+
+  if (useScopeChange(coupleId)) {
+    setEvents([]);
+    setLoading(!(!coupleId || coupleId === 'couple-duo-main'));
+  }
 
   useEffect(() => {
-    if (!coupleId || coupleId === 'couple-duo-main') {
-      setLoading(false);
-      return;
-    }
+    if (!coupleId || coupleId === 'couple-duo-main') return;
 
     const q = query(
       collection(db, 'couples', coupleId, 'events'),
@@ -1375,14 +1491,15 @@ export async function deleteCalendarEvent(coupleId: string, eventId: string) {
 
 export function useDiaryEntries(coupleId: string | null, userId: string) {
   const [entries, setEntries] = useState<DiaryEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!(!coupleId || !userId));
+
+  if (useScopeChange(JSON.stringify([coupleId, userId]))) {
+    setEntries([]);
+    setLoading(!(!coupleId || !userId));
+  }
 
   useEffect(() => {
-    if (!coupleId || !userId) {
-      setEntries([]);
-      setLoading(false);
-      return;
-    }
+    if (!coupleId || !userId) return;
 
     const col = collection(db, 'couples', coupleId, 'diaries');
     const q = query(col, where('userId', '==', userId));

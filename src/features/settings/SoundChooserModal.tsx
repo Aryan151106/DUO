@@ -77,7 +77,7 @@ export const SoundChooserModal: React.FC<SoundChooserModalProps> = ({
     // Automatically reset playing state after 4s for short sounds
     if (category !== 'ringtone') {
       setTimeout(() => {
-        if (playingSoundId === soundId) {
+        if (activeStopRef.current === handle.stop) {
           stopCurrent();
         }
       }, 4000);
@@ -108,20 +108,20 @@ export const SoundChooserModal: React.FC<SoundChooserModalProps> = ({
       // Create local object URL for instant zero-latency playback
       const localUrl = URL.createObjectURL(file);
       const newCustom: CustomSoundItem = {
-        id: `custom-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+        id: `custom-${crypto.randomUUID()}`,
         name: file.name.replace(/\.[^/.]+$/, '').slice(0, 30),
         category,
         url: localUrl,
         duration: validation.duration,
         size: file.size,
         storagePath: `local/sounds/${file.name}`,
-        createdAt: new Date().toISOString(),
+        createdAt: new Date(file.lastModified).toISOString(),
       };
 
       const existing = soundEngine.getCustomSounds();
       soundEngine.setCustomSounds([...existing, newCustom]);
       handleSelect(newCustom.id);
-    } catch (err: any) {
+    } catch {
       setUploadError('Failed to process custom audio file');
     } finally {
       setUploading(false);

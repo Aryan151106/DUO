@@ -105,13 +105,13 @@ export const ConnectFourBoard: React.FC<ConnectFourBoardProps> = ({
             </span>
           </div>
         ) : (
-          <div className="inline-flex flex-col items-center gap-1 px-4 sm:px-5 py-2 sm:py-3 bg-[var(--arcade-c)] border-[3px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)]">
+          <div className="inline-flex flex-col items-center gap-1 px-4 sm:px-5 py-2 sm:py-3 bg-[var(--arcade-c)] text-[#2b2140] border-[3px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)]">
             <span className="text-xl sm:text-2xl font-black">
               {result?.outcome === 'draw'
                 ? '🤷 Board Full — It’s a Draw!'
                 : `🎉 ${result?.winnerName || 'Winner'} Connected Four!`}
             </span>
-            <span className="text-xs font-semibold opacity-80">
+            <span className="text-xs font-semibold text-[#2b2140]/80">
               {session.mode === 'local' ? 'Local Pass-and-Play' : 'Online Duo Match'}
             </span>
           </div>
@@ -126,7 +126,7 @@ export const ConnectFourBoard: React.FC<ConnectFourBoardProps> = ({
             type="button"
             disabled={isFinished || (!isMyTurn && session.mode === 'online') || grid[0][c] !== null}
             onClick={() => handleColClick(c)}
-            className="w-full py-1.5 sm:py-2.5 bg-[#2bb5d4] hover:bg-[#ffc233] text-white hover:text-[#2b2140] border-2 sm:border-3 border-[var(--arcade-ink)] rounded-lg sm:rounded-xl font-bold flex items-center justify-center transition-all disabled:opacity-30 disabled:pointer-events-none active:scale-95 shadow-[2px_2px_0_var(--arcade-ink)] cursor-pointer"
+            className="w-full py-2 sm:py-2.5 min-h-[38px] sm:min-h-[44px] bg-[#2bb5d4] hover:bg-[#ffc233] text-white hover:text-[#2b2140] border-2 sm:border-3 border-[var(--arcade-ink)] rounded-lg sm:rounded-xl font-bold flex items-center justify-center transition-all disabled:opacity-30 disabled:pointer-events-none active:scale-95 shadow-[2px_2px_0_var(--arcade-ink)] cursor-pointer"
             aria-label={`Drop disc in column ${c + 1}`}
           >
             <GoogleIcon name="arrow_downward" size={16} />

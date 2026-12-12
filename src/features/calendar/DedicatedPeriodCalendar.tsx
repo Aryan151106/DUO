@@ -1,3 +1,4 @@
+import { useMinuteNow } from '../../lib/useNow';
 import React, { useState } from 'react';
 import {
   format,
@@ -79,7 +80,8 @@ export const DedicatedPeriodCalendar: React.FC<DedicatedPeriodCalendarProps> = (
 
   // Setup / Editing state
   const [isEditingSetup, setIsEditingSetup] = useState(false);
-  const [lastPeriodDate, setLastPeriodDate] = useState(tracker?.lastPeriodDate || format(new Date(), 'yyyy-MM-dd'));
+  const today = useMinuteNow();
+  const [lastPeriodDate, setLastPeriodDate] = useState(tracker?.lastPeriodDate || format(today, 'yyyy-MM-dd'));
   const [cycleLength, setCycleLength] = useState(String(tracker?.cycleLength || 28));
   const [periodLength, setPeriodLength] = useState(String(tracker?.periodLength || 5));
 
@@ -91,7 +93,7 @@ export const DedicatedPeriodCalendar: React.FC<DedicatedPeriodCalendarProps> = (
   const [sentSuccessFeedback, setSentSuccessFeedback] = useState(false);
 
   // Selected date on the calendar to view past logs
-  const [selectedCalendarDate, setSelectedCalendarDate] = useState<Date>(new Date());
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState<Date>(() => new Date());
   const [activeTab, setActiveTab] = useState<'calendar' | 'feelings'>('calendar');
 
   if (!isOpen) return null;
@@ -117,7 +119,7 @@ export const DedicatedPeriodCalendar: React.FC<DedicatedPeriodCalendarProps> = (
   const nextStart = lastStart ? addDays(lastStart, tracker?.cycleLength || cycleDays) : null;
 
   // Days since last period started
-  const today = new Date();
+
   const dayOfCycle = lastStart ? differenceInDays(today, lastStart) + 1 : null;
   const daysUntilNext = nextStart ? differenceInDays(nextStart, today) : null;
 

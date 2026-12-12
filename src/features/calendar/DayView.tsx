@@ -30,7 +30,7 @@ export const DayView: React.FC<DayViewProps> = ({
 
   useEffect(() => {
     if (scrollRef.current) {
-      const scrollPos = Math.max(0, (now.getHours() - 1) * 64);
+      const scrollPos = Math.max(0, (new Date().getHours() - 1) * 64);
       scrollRef.current.scrollTop = scrollPos;
     }
   }, []);

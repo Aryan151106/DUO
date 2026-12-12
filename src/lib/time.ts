@@ -9,7 +9,7 @@ export function getTodayForTimezone(tz: string = 'UTC'): string {
       day: '2-digit',
     });
     return formatter.format(new Date());
-  } catch (e) {
+  } catch {
     return new Date().toISOString().split('T')[0];
   }
 }
@@ -34,7 +34,7 @@ export function getCurrentTimeInTimezone(tz: string = 'UTC', now: Date = new Dat
     const minute = parseInt(parts.find(p => p.type === 'minute')?.value || '0', 10);
 
     return { timeStr, hour, minute };
-  } catch (e) {
+  } catch {
     return {
       timeStr: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       hour: now.getHours(),
@@ -68,7 +68,7 @@ export function getTimezoneDifference(myTz: string, partnerTz: string, now: Date
     const absMinutes = Math.abs(diffMinutes) % 60;
     const timeStr = absMinutes > 0 ? `${absHours}h ${absMinutes}m` : `${absHours}h`;
     return diffMinutes > 0 ? `${timeStr} ahead of you` : `${timeStr} behind you`;
-  } catch (e) {
+  } catch {
     return 'Same time';
   }
 }
@@ -95,7 +95,7 @@ export function isInQuietHours(
       // Daytime range
       return currentMins >= startMins && currentMins < endMins;
     }
-  } catch (e) {
+  } catch {
     return false;
   }
 }

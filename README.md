@@ -92,3 +92,20 @@ If push notifications stop arriving after an app update:
 2. Re-open or reinstall the PWA.
 3. In DUO Settings, tap **Subscribe Phone** to generate a fresh subscription ID and re-link your Firebase UID.
 
+
+
+### Free-plan task scheduling
+
+Task reminders are checked by the app shell. With device notification permission,
+DUO shows a system notification while a session is running. Quiet hours, snoozes
+and recurring tasks use Firestore and do not need Cloud Functions. If both
+partners close the app or their OS suspends it, due reminders are not guaranteed
+until DUO runs again; repeating tasks are advanced on an active session.
+Existing event-driven partner pushes (messages and task assignments) still go
+through the Render server and OneSignal.
+
+For Firebase Spark, build with `npm run build` and publish only the supported
+services with `npx firebase-tools deploy --only hosting,firestore:rules --project duo-couples-app-8910`.
+Do not include the optional Firebase Functions codebase. The Firebase Hosting
+configuration publishes both existing DUO domains.
+

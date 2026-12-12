@@ -7,16 +7,16 @@ service cloud.firestore {
       return request.auth != null && (
         (
           exists(/databases/$(database)/documents/couples/$(coupleId)) && (
-            (request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.members) ||
-            get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerA == request.auth.uid ||
-            get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerB == request.auth.uid
+            ('members' in get(/databases/$(database)/documents/couples/$(coupleId)).data && request.auth.uid in get(/databases/$(database)/documents/couples/$(coupleId)).data.members) ||
+            ('partnerA' in get(/databases/$(database)/documents/couples/$(coupleId)).data && get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerA == request.auth.uid) ||
+            ('partnerB' in get(/databases/$(database)/documents/couples/$(coupleId)).data && get(/databases/$(database)/documents/couples/$(coupleId)).data.partnerB == request.auth.uid)
           )
         ) ||
         (
           exists(/databases/$(database)/documents/spaces/$(coupleId)) && (
-            (request.auth.uid in get(/databases/$(database)/documents/spaces/$(coupleId)).data.members) ||
-            get(/databases/$(database)/documents/spaces/$(coupleId)).data.partnerA == request.auth.uid ||
-            get(/databases/$(database)/documents/spaces/$(coupleId)).data.partnerB == request.auth.uid
+            ('members' in get(/databases/$(database)/documents/spaces/$(coupleId)).data && request.auth.uid in get(/databases/$(database)/documents/spaces/$(coupleId)).data.members) ||
+            ('partnerA' in get(/databases/$(database)/documents/spaces/$(coupleId)).data && get(/databases/$(database)/documents/spaces/$(coupleId)).data.partnerA == request.auth.uid) ||
+            ('partnerB' in get(/databases/$(database)/documents/spaces/$(coupleId)).data && get(/databases/$(database)/documents/spaces/$(coupleId)).data.partnerB == request.auth.uid)
           )
         )
       );
@@ -43,8 +43,13 @@ service cloud.firestore {
         request.auth.uid in request.resource.data.members &&
         request.resource.data.locked == false;
 
-      // 2. Allow reading if caller is a member, or if querying/looking up by invite code to join
-      allow read: if request.auth != null && (isCoupleMember(coupleId) || resource.data.inviteCode != null);
+      // 2. Allow reading if caller is a member, or if querying/looking up an open (unlocked) space by invite code
+      allow read: if request.auth != null && (
+        request.auth.uid in resource.data.members ||
+        resource.data.locked == false ||
+        ('partnerA' in resource.data && resource.data.partnerA == request.auth.uid) ||
+        ('partnerB' in resource.data && resource.data.partnerB == request.auth.uid)
+      );
 
       // 3. Update: Either an existing member updating couple preferences, or a second partner pairing with the invite code
       allow update: if request.auth != null && (
@@ -137,7 +142,8 @@ service cloud.firestore {
       
       // All other nested collections (tasks, messages, scores, wishlist, nudges)
       match /{subcollection}/{document=**} {
-        allow read, write: if isCoupleMember(coupleId);
+        allow read: if isCoupleMember(coupleId);
+        allow write: if isCoupleMember(coupleId) && subcollection != 'gameStats';
       }
     }
 
@@ -148,7 +154,12 @@ service cloud.firestore {
         request.auth.uid in request.resource.data.members &&
         request.resource.data.locked == false;
 
-      allow read: if request.auth != null && (isCoupleMember(spaceId) || resource.data.inviteCode != null);
+      allow read: if request.auth != null && (
+        request.auth.uid in resource.data.members ||
+        resource.data.locked == false ||
+        ('partnerA' in resource.data && resource.data.partnerA == request.auth.uid) ||
+        ('partnerB' in resource.data && resource.data.partnerB == request.auth.uid)
+      );
 
       allow update: if request.auth != null && (
         isCoupleMember(spaceId) || (
@@ -203,7 +214,8 @@ service cloud.firestore {
       }
 
       match /{subcollection}/{document=**} {
-        allow read, write: if isCoupleMember(spaceId);
+        allow read: if isCoupleMember(spaceId);
+        allow write: if isCoupleMember(spaceId) && subcollection != 'gameStats';
       }
     }
 
@@ -240,11 +252,11 @@ service cloud.firestore {
           (resource.data.coupleId != null && isCoupleMember(resource.data.coupleId))
         ) &&
         // Immutable security properties
-        request.resource.data.hostUid == resource.data.hostUid &&
-        request.resource.data.coupleId == resource.data.coupleId &&
-        request.resource.data.roomName == resource.data.roomName &&
-        request.resource.data.type == resource.data.type &&
-        request.resource.data.createdAt == resource.data.createdAt &&
+        (!('hostUid' in resource.data) || request.resource.data.hostUid == resource.data.hostUid) &&
+        (!('coupleId' in resource.data) || request.resource.data.coupleId == resource.data.coupleId) &&
+        (!('roomName' in resource.data) || request.resource.data.roomName == resource.data.roomName) &&
+        (!('type' in resource.data) || request.resource.data.type == resource.data.type) &&
+        (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt) &&
         // Restricted writable fields (study timer, movie sync, revision, memberUids append, status, end info)
         request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'study', 'movie', 'revision', 'status', 'endedAt', 'endedBy', 'memberUids', 'lastActiveAt'

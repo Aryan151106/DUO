@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   Paperclip,
@@ -22,16 +23,18 @@ import { soundEffects } from '../../lib/sound';
 import { CameraCaptureModal } from './CameraCaptureModal';
 
 interface AttachmentPickerProps {
+  localOnly?: boolean;
   spaceId: string;
   folder: 'chat' | 'tasks';
   parentId: string;
   uploadedBy: string;
-  onAttachmentsReady: (attachments: FileAttachment[], caption?: string) => void;
+  onAttachmentsReady: (attachments: FileAttachment[], caption?: string) => void | Promise<void>;
   maxFiles?: number;
   triggerButtonClassName?: string;
 }
 
 export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
+  localOnly,
   spaceId,
   folder,
   parentId,
@@ -40,6 +43,7 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
   maxFiles = 10,
   triggerButtonClassName,
 }) => {
+  const uploaded = useRef(new Map<string, FileAttachment>());
   const [isOpenMenu, setIsOpenMenu] = useState(false);
   const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
   const [isUploading, setIsUploading] = useState(false);
@@ -52,6 +56,7 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const docInputRef = useRef<HTMLInputElement>(null);
+  const uploadAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
 
   // Close menu on click outside
   useEffect(() => {
@@ -66,35 +71,18 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
     return () => document.removeEventListener('mousedown', handleDocClick);
   }, [isOpenMenu]);
 
-  // Global paste handler (Ctrl+V) for images
-  useEffect(() => {
-    const handlePaste = (e: ClipboardEvent) => {
-      if (!e.clipboardData || !e.clipboardData.files || e.clipboardData.files.length === 0) return;
-      const files = Array.from(e.clipboardData.files);
-      handleFilesAdded(files);
-    };
-
-    window.addEventListener('paste', handlePaste);
-    return () => window.removeEventListener('paste', handlePaste);
-  }, [pendingUploads.length]);
-
-  // Accept files dropped anywhere in the chat view.
-  useEffect(() => {
-    const handleDrop = (e: DragEvent) => {
-      if (!e.dataTransfer?.files.length) return;
-      e.preventDefault();
-      handleFilesAdded(Array.from(e.dataTransfer.files));
-    };
-
-    window.addEventListener('drop', handleDrop);
-    return () => window.removeEventListener('drop', handleDrop);
-  }, [pendingUploads.length]);
-
-  // Clean up any pending object URLs on unmount to prevent memory leaks
+  // Clean up any pending object URLs and abort ongoing uploads on unmount
   const pendingUploadsRef = useRef(pendingUploads);
-  pendingUploadsRef.current = pendingUploads;
+  useEffect(() => { pendingUploadsRef.current = pendingUploads; }, [pendingUploads]);
   useEffect(() => {
+    const controllers = uploadAbortControllersRef.current;
     return () => {
+      controllers.forEach((ctrl) => {
+        try {
+          ctrl.abort();
+        } catch {}
+      });
+      controllers.clear();
       pendingUploadsRef.current.forEach((item) => {
         if (item.previewUrl) {
           URL.revokeObjectURL(item.previewUrl);
@@ -103,8 +91,8 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
     };
   }, []);
 
-  const handleFilesAdded = (files: File[]) => {
-    if (!files.length) return;
+  const handleFilesAdded = React.useCallback((files: File[]) => {
+    if (!files.length || isUploading) return;
     setErrorMessage(null);
 
     const availableSlots = maxFiles - pendingUploads.length;
@@ -113,6 +101,7 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
       return;
     }
 
+    if (files.length > availableSlots) setErrorMessage(`Only the first ${availableSlots} additional files were selected.`);
     const filesToProcess = files.slice(0, availableSlots);
     const newItems: PendingUpload[] = [];
 
@@ -144,10 +133,43 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
       setPendingUploads((prev) => [...prev, ...newItems]);
       setIsOpenMenu(false);
     }
-  };
+  }, [isUploading, maxFiles, pendingUploads.length, originalQuality]);
+
+  // Global paste handler (Ctrl+V) for images
+  useEffect(() => {
+    const handlePaste = (e: ClipboardEvent) => {
+      if (!e.clipboardData || !e.clipboardData.files || e.clipboardData.files.length === 0) return;
+      const files = Array.from(e.clipboardData.files);
+      handleFilesAdded(files);
+    };
+
+    window.addEventListener('paste', handlePaste);
+    return () => window.removeEventListener('paste', handlePaste);
+  }, [handleFilesAdded]);
+
+  // Accept files dropped anywhere in the chat view.
+  useEffect(() => {
+    const handleDrop = (e: DragEvent) => {
+      if (!e.dataTransfer?.files.length) return;
+      e.preventDefault();
+      handleFilesAdded(Array.from(e.dataTransfer.files));
+    };
+
+    window.addEventListener('drop', handleDrop);
+    return () => window.removeEventListener('drop', handleDrop);
+  }, [handleFilesAdded]);
 
   const handleRemoveItem = (id: string) => {
     soundEffects.playPop();
+    uploaded.current.delete(id);
+    const ctrl = uploadAbortControllersRef.current.get(id);
+    if (ctrl) {
+      try {
+        ctrl.abort();
+      } catch {}
+      uploadAbortControllersRef.current.delete(id);
+    }
+
     setPendingUploads((prev) => {
       const target = prev.find((i) => i.id === id);
       if (target?.previewUrl) {
@@ -157,18 +179,50 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
     });
   };
 
+  const handleClearAll = () => {
+    uploaded.current.clear();
+    uploadAbortControllersRef.current.forEach((ctrl) => {
+      try {
+        ctrl.abort();
+      } catch {}
+    });
+    uploadAbortControllersRef.current.clear();
+    pendingUploads.forEach((i) => {
+      if (i.previewUrl) URL.revokeObjectURL(i.previewUrl);
+    });
+    setCaption('');
+    setPendingUploads([]);
+    setErrorMessage(null);
+  };
+
+  const handleRetryItem = (id: string) => {
+    setPendingUploads((prev) =>
+      prev.map((i) =>
+        i.id === id ? { ...i, status: 'pending', progress: 0, error: undefined } : i
+      )
+    );
+    setErrorMessage(null);
+    void handleStartUpload();
+  };
+
   const handleStartUpload = async () => {
     if (pendingUploads.length === 0 || isUploading) return;
     setIsUploading(true);
+    setErrorMessage(null);
     soundEffects.playPop();
 
-    const uploadedResults: FileAttachment[] = [];
+
     const itemsToUpload = pendingUploads.filter((i) => i.status !== 'completed');
 
     await Promise.all(
       itemsToUpload.map(async (item) => {
+        const controller = new AbortController();
+        uploadAbortControllersRef.current.set(item.id, controller);
+
         setPendingUploads((prev) =>
-          prev.map((i) => (i.id === item.id ? { ...i, status: 'uploading', progress: 10 } : i))
+          prev.map((i) =>
+            i.id === item.id ? { ...i, status: 'uploading', progress: 5, error: undefined } : i
+          )
         );
 
         try {
@@ -179,7 +233,9 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
             item.file,
             uploadedBy,
             {
+              localOnly,
               originalQuality,
+              signal: controller.signal,
               onProgress: (pct) => {
                 setPendingUploads((prev) =>
                   prev.map((i) => (i.id === item.id ? { ...i, progress: pct } : i))
@@ -188,16 +244,26 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
             }
           );
 
-          uploadedResults.push(result);
+          uploadAbortControllersRef.current.delete(item.id);
+          if (controller.signal.aborted) return;
+          uploaded.current.set(item.id, result);
 
           setPendingUploads((prev) =>
-            prev.map((i) => (i.id === item.id ? { ...i, status: 'completed', progress: 100 } : i))
+            prev.map((i) =>
+              i.id === item.id ? { ...i, status: 'completed', progress: 100 } : i
+            )
           );
         } catch (err: any) {
+          uploadAbortControllersRef.current.delete(item.id);
           setPendingUploads((prev) =>
             prev.map((i) =>
               i.id === item.id
-                ? { ...i, status: 'error', error: err?.message || 'Upload failed' }
+                ? {
+                    ...i,
+                    status: 'error',
+                    progress: 0,
+                    error: err?.message || 'Upload failed. Tap retry to continue.',
+                  }
                 : i
             )
           );
@@ -205,17 +271,16 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
       })
     );
 
-    setIsUploading(false);
-
-    if (uploadedResults.length > 0) {
+    try {
+      const results = pendingUploads.map(item => uploaded.current.get(item.id));
+      if (!results.every((item): item is FileAttachment => !!item)) return;
+      await onAttachmentsReady(results, caption.trim() || undefined);
+      handleClearAll();
       soundEffects.playSuccess();
-      onAttachmentsReady(uploadedResults, caption.trim() || undefined);
-      // Clean up
-      pendingUploads.forEach((i) => {
-        if (i.previewUrl) URL.revokeObjectURL(i.previewUrl);
-      });
-      setPendingUploads([]);
-      setCaption('');
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : 'Could not send files. Please retry.');
+    } finally {
+      setIsUploading(false);
     }
   };
 
@@ -320,8 +385,8 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
       )}
 
       {/* Floating Pending Files Tray (if files selected) */}
-      {pendingUploads.length > 0 && (
-        <div className="fixed inset-x-4 bottom-20 sm:bottom-24 max-w-lg mx-auto z-50 p-4 bg-[var(--surface)] text-[var(--text)] border-3 border-[var(--border)] rounded-3xl shadow-[0_8px_0_var(--shadow-color)] animate-in fade-in slide-in-from-bottom-4 duration-200">
+      {(pendingUploads.length > 0 || errorMessage) && createPortal(
+        <div className="fixed inset-x-3 bottom-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-24 max-h-[80dvh] overflow-y-auto max-w-lg mx-auto z-[110] p-4 bg-[var(--surface)] text-[var(--text)] border-3 border-[var(--border)] rounded-3xl shadow-[0_8px_0_var(--shadow-color)] animate-in fade-in slide-in-from-bottom-4 duration-200">
           <div className="flex items-center justify-between pb-3 border-b-2 border-[var(--border)] mb-3">
             <div className="flex items-center gap-2">
               <UploadCloud className="w-5 h-5 text-[var(--accent)]" />
@@ -331,23 +396,34 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
             </div>
             <button
               type="button"
-              onClick={() => {
-                pendingUploads.forEach((i) => {
-                  if (i.previewUrl) URL.revokeObjectURL(i.previewUrl);
-                });
-                setPendingUploads([]);
-              }}
+              onClick={handleClearAll}
               className="p-1 rounded-full text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+              aria-label="Dismiss upload tray"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* Validation Error Alert */}
-          {errorMessage && (
-            <div className="mb-3 p-2.5 rounded-xl bg-[var(--urgent)]/20 border-2 border-[var(--urgent)] text-xs font-ui flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 text-[var(--urgent)] shrink-0" />
-              <span className="text-[var(--text)]">{errorMessage}</span>
+          {/* Validation or Upload Error Alert */}
+          {(errorMessage || pendingUploads.some((i) => i.status === 'error')) && (
+            <div className="mb-3 p-2.5 rounded-xl bg-[var(--urgent)]/20 border-2 border-[var(--urgent)] text-xs font-ui flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-[var(--urgent)] shrink-0" />
+                <span role="alert" className="text-[var(--text)] [overflow-wrap:anywhere]">
+                  {errorMessage ||
+                    pendingUploads.find((i) => i.status === 'error')?.error ||
+                    'Upload failed. Tap retry to continue.'}
+                </span>
+              </div>
+              {pendingUploads.some((i) => i.status === 'error') && !isUploading && (
+                <button
+                  type="button"
+                  onClick={handleStartUpload}
+                  className="px-2.5 py-1 rounded-lg bg-[var(--urgent)] text-white text-[11px] font-bold shrink-0 cursor-pointer shadow-xs active:translate-y-0.5"
+                >
+                  Retry
+                </button>
+              )}
             </div>
           )}
 
@@ -389,17 +465,30 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
                 {/* Remove button */}
                 <button
                   type="button"
-                  onClick={() => handleRemoveItem(item.id)}
-                  className="absolute top-1 right-1 w-5 h-5 rounded-full bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] flex items-center justify-center shadow-xs cursor-pointer"
+                  aria-label={`Remove ${item.fileName}`} onClick={() => handleRemoveItem(item.id)}
+                  className="absolute top-1 right-1 z-20 w-6 h-6 rounded-full bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] flex items-center justify-center shadow-xs cursor-pointer"
                 >
                   <X className="w-3 h-3" />
                 </button>
 
                 {/* Progress Overlay */}
                 {item.status === 'uploading' && (
-                  <div className="absolute inset-0 bg-black/50 flex items-center justify-center text-white font-numeric text-xs font-bold">
+                  <div className="absolute inset-0 bg-black/60 flex items-center justify-center text-white font-numeric text-xs font-bold">
                     {item.progress}%
                   </div>
+                )}
+
+                {/* Error Overlay with Tap to Retry */}
+                {item.status === 'error' && (
+                  <button
+                    type="button"
+                    onClick={() => handleRetryItem(item.id)}
+                    title={item.error || 'Upload failed. Tap to retry.'}
+                    className="absolute inset-0 bg-red-950/85 text-white flex flex-col items-center justify-center p-1 cursor-pointer transition-colors hover:bg-red-900/90 z-10"
+                  >
+                    <AlertCircle className="w-5 h-5 text-red-400 mb-0.5 shrink-0" />
+                    <span className="text-[10px] font-bold text-red-200">Tap Retry</span>
+                  </button>
                 )}
 
                 {item.status === 'completed' && (
@@ -415,28 +504,35 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
           <div className="mt-2 space-y-2.5">
             <input
               type="text"
+              disabled={isUploading}
               value={caption}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void handleStartUpload();
+                }
+              }}
               onChange={(e) => setCaption(e.target.value)}
               placeholder="Add a caption... (optional)"
               className="w-full px-3 py-2 rounded-xl bg-[var(--surface-2)] border-2 border-[var(--border)] font-body text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)]"
             />
 
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <label className="flex items-center gap-2 cursor-pointer text-xs font-ui text-[var(--text-muted)]">
                 <input
                   type="checkbox"
                   checked={originalQuality}
                   onChange={(e) => setOriginalQuality(e.target.checked)}
-                  className="rounded border-[var(--border)] text-[var(--accent)]"
+                  disabled={isUploading || pendingUploads.some(item => item.status === 'completed')} className="!w-4 !h-4 shrink-0 rounded border-[var(--border)] accent-[var(--partner-a)]"
                 />
-                <span>Send original quality (uncompressed)</span>
+                <span>Original quality</span>
               </label>
 
               <button
                 type="button"
-                disabled={isUploading}
+                disabled={isUploading || !pendingUploads.length}
                 onClick={handleStartUpload}
-                className="px-4 py-2 rounded-xl bg-[var(--accent)] text-[var(--text)] border-2 border-[var(--border)] font-chunky text-xs font-bold shadow-[0_2px_0_var(--shadow-color)] active:translate-y-0.5 active:shadow-none cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                className="px-4 py-2 rounded-xl bg-[var(--accent)] text-stone-950 border-2 border-[var(--border)] font-chunky text-xs font-bold shadow-[0_2px_0_var(--shadow-color)] active:translate-y-0.5 active:shadow-none cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
               >
                 {isUploading ? (
                   <>
@@ -449,15 +545,15 @@ export const AttachmentPicker: React.FC<AttachmentPickerProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>, document.body
       )}
 
       {/* Live Camera Capture Modal */}
-      <CameraCaptureModal
+      {isCameraModalOpen && createPortal(<CameraCaptureModal
         isOpen={isCameraModalOpen}
         onClose={() => setIsCameraModalOpen(false)}
         onMediaCaptured={(file) => handleFilesAdded([file])}
-      />
+      />, document.body)}
     </div>
   );
 };

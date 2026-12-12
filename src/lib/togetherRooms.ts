@@ -1,9 +1,12 @@
+import { useNow } from './useNow';
+import { useScopeChange } from './useScopeChange';
 import { useEffect, useRef, useState, useCallback } from 'react';
 import {
   doc,
   setDoc,
   updateDoc,
   arrayUnion,
+  arrayRemove,
   onSnapshot,
   serverTimestamp,
   collection,
@@ -333,6 +336,21 @@ export async function joinTogetherRoom(
   };
 }
 
+export async function leaveTogetherRoom(roomId: string): Promise<void> {
+  const currentUid = auth.currentUser?.uid;
+  const isDemo = useAuthStore.getState().isDemoMode || !currentUid;
+  if (isDemo || !roomId || roomId.startsWith('demo') || !currentUid) return;
+
+  try {
+    await updateDoc(doc(db, 'togetherRooms', roomId), {
+      memberUids: arrayRemove(currentUid),
+      lastActiveAt: serverTimestamp(),
+    });
+  } catch (fsErr) {
+    console.warn('[TogetherRooms] Client leaveTogetherRoom notice:', fsErr);
+  }
+}
+
 export async function endTogetherRoom(roomId: string): Promise<void> {
   const isDemo = useAuthStore.getState().isDemoMode || !auth.currentUser;
 
@@ -346,6 +364,18 @@ export async function endTogetherRoom(roomId: string): Promise<void> {
     return;
   }
 
+  // 1. Direct authoritative client update ensures immediate local & partner listener updates
+  try {
+    await updateDoc(doc(db, 'togetherRooms', roomId), {
+      status: 'ended',
+      endedAt: serverTimestamp(),
+      endedBy: auth.currentUser?.uid || null,
+    });
+  } catch (err) {
+    console.warn('[TogetherRooms] endTogetherRoom Firestore update error:', err);
+  }
+
+  // 2. Notify backend server to tear down LiveKit room session
   const socketUrl = getSocketServerUrl();
   if (socketUrl && auth.currentUser) {
     try {
@@ -358,19 +388,9 @@ export async function endTogetherRoom(roomId: string): Promise<void> {
         },
         body: JSON.stringify({ roomId }),
       });
-      return;
     } catch (serverErr) {
-      console.warn('[TogetherRooms] Server end-room notice, updating Firestore doc directly:', serverErr);
+      console.warn('[TogetherRooms] Server end-room notice:', serverErr);
     }
-  }
-
-  try {
-    await updateDoc(doc(db, 'togetherRooms', roomId), {
-      status: 'ended',
-      endedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    console.warn('[TogetherRooms] endTogetherRoom error:', err);
   }
 }
 
@@ -382,13 +402,15 @@ export function useTogetherRoomDoc(roomId: string | null): {
   loading: boolean;
 } {
   const [room, setRoom] = useState<TogetherRoom | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!(!roomId || roomId.startsWith('demo')));
+
+  if (useScopeChange(roomId)) {
+    setRoom(null);
+    setLoading(!(!roomId || roomId.startsWith('demo')));
+  }
 
   useEffect(() => {
-    if (!roomId || roomId.startsWith('demo')) {
-      setLoading(false);
-      return;
-    }
+    if (!roomId || roomId.startsWith('demo')) return;
 
     const unsub = onSnapshot(
       doc(db, 'togetherRooms', roomId),
@@ -417,11 +439,12 @@ export function useTogetherRoomDoc(roomId: string | null): {
 export function useActiveTogetherRoom(coupleId: string | null, type: RoomType): TogetherRoom | null {
   const [activeRoom, setActiveRoom] = useState<TogetherRoom | null>(null);
 
+  if (useScopeChange(JSON.stringify([coupleId, type]))) {
+    setActiveRoom(null);
+  }
+
   useEffect(() => {
-    if (!coupleId || coupleId.startsWith('demo')) {
-      setActiveRoom(null);
-      return;
-    }
+    if (!coupleId || coupleId.startsWith('demo')) return;
 
     // Query on single indexed field 'coupleId' to guarantee no missing composite index error
     const q = query(
@@ -467,11 +490,12 @@ export function useActiveTogetherRoom(coupleId: string | null, type: RoomType): 
 export function useAnyActiveTogetherRoom(coupleId: string | null): TogetherRoom | null {
   const [activeRoom, setActiveRoom] = useState<TogetherRoom | null>(null);
 
+  if (useScopeChange(coupleId)) {
+    setActiveRoom(null);
+  }
+
   useEffect(() => {
-    if (!coupleId || coupleId.startsWith('demo')) {
-      setActiveRoom(null);
-      return;
-    }
+    if (!coupleId || coupleId.startsWith('demo')) return;
 
     const q = query(
       collection(db, 'togetherRooms'),
@@ -533,20 +557,19 @@ export function useTogetherRoomSocket(
   const [recentReactions, setRecentReactions] = useState<RoomReaction[]>([]);
   const [messages, setMessages] = useState<RoomMessage[]>([]);
 
-  // Update initial states if room doc updates from Firestore
-  useEffect(() => {
-    if (initialRoom?.study) {
-      setStudyState((prev) => {
-        if (!prev || initialRoom.revision > (prev as any)?.revision) {
-          return initialRoom.study;
-        }
-        return prev;
-      });
+  // Accept a new room snapshot only when its revision advances.
+  const changedRoom = useScopeChange(roomId);
+  const [revision, setRevision] = useState(initialRoom?.revision);
+  if (changedRoom || (initialRoom && (revision == null || initialRoom.revision > revision))) {
+    setRevision(initialRoom?.revision);
+    setStudyState(initialRoom?.study ?? null);
+    setShareOwnerUid(initialRoom?.movie?.screenShareOwnerUid ?? null);
+    if (changedRoom) {
+      setRecentReactions([]);
+      setMessages([]);
+      setPartnerPresent(false);
     }
-    if (initialRoom?.movie) {
-      setShareOwnerUid(initialRoom.movie.screenShareOwnerUid);
-    }
-  }, [initialRoom?.revision, initialRoom?.study, initialRoom?.movie]);
+  }
 
   // Connect to Socket.IO Server
   useEffect(() => {
@@ -671,40 +694,14 @@ export function useTogetherRoomSocket(
   }, [roomId]);
 
   // ─── Local Countdown Calculation (Phase 6) ────────────────────────
-  const [secondsRemaining, setSecondsRemaining] = useState<number>(() => {
-    return studyState?.pausedRemainingSeconds ?? studyState?.durationSeconds ?? 25 * 60;
-  });
-
+  const clock = useNow();
   const isTimerRunning = Boolean(studyState?.startedAt);
-
-  useEffect(() => {
-    if (!studyState) return;
-
-    if (!studyState.startedAt) {
-      setSecondsRemaining(studyState.pausedRemainingSeconds ?? studyState.durationSeconds ?? 25 * 60);
-      return;
-    }
-
-    const startMs = studyState.startedAt.toMillis
-      ? studyState.startedAt.toMillis()
-      : studyState.startedAt.seconds
-      ? studyState.startedAt.seconds * 1000
-      : typeof studyState.startedAt === 'number'
-      ? studyState.startedAt
-      : Date.now();
-
-    const duration = studyState.durationSeconds || 25 * 60;
-
-    const tick = () => {
-      const elapsedSec = Math.floor((Date.now() - startMs) / 1000);
-      const rem = Math.max(0, duration - elapsedSec);
-      setSecondsRemaining(rem);
-    };
-
-    tick();
-    const interval = setInterval(tick, 1000);
-    return () => clearInterval(interval);
-  }, [studyState]);
+  const started = studyState?.startedAt;
+  const startMs = typeof started === 'number' ? started : started?.toMillis?.() ?? started?.seconds * 1000;
+  const duration = studyState?.durationSeconds ?? 1500;
+  const secondsRemaining = isTimerRunning && Number.isFinite(startMs)
+    ? Math.max(0, duration - Math.max(0, Math.floor((clock.getTime() - startMs) / 1000)))
+    : studyState?.pausedRemainingSeconds ?? duration;
 
   // ─── Room Control Methods ─────────────────────────────────────────
 

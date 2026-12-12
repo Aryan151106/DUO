@@ -1,8 +1,10 @@
+import { createReaction } from './reaction';
 import React, { useState, useEffect, useRef } from 'react';
 import { GoogleIcon } from '../../components/GoogleIcon';
 import {
   createTogetherRoom,
   joinTogetherRoom,
+  leaveTogetherRoom,
   endTogetherRoom,
   useActiveTogetherRoom,
   useTogetherRoomDoc,
@@ -11,6 +13,7 @@ import {
 import { useAuthStore } from '../../lib/store';
 import { soundEffects, soundManager } from '../../lib/sound';
 import { useMediaRoomStore } from '../../lib/mediaRoomStore';
+import { endActivitySession } from '../../lib/activitySessions';
 const LiveKitMediaRoom = React.lazy(() =>
   import('./LiveKitMediaRoom').then((m) => ({ default: m.LiveKitMediaRoom }))
 );
@@ -45,8 +48,8 @@ export const MovieNightView: React.FC<MovieNightViewProps> = ({
   const {
     activeRoomInfo: persistentRoomInfo,
     room: persistentRoom,
-    explicitlyLeftRoomIds,
     clearExplicitlyLeft,
+    markExplicitlyLeft,
   } = useMediaRoomStore();
 
   // 2. Real-time Socket.IO room coordination
@@ -89,26 +92,24 @@ export const MovieNightView: React.FC<MovieNightViewProps> = ({
   // Floating Reactions
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
 
-  // Seamlessly restore view if mediaRoomStore already has this room active (e.g. returning after navigating around app)
-  useEffect(() => {
-    if (
-      persistentRoom &&
-      persistentRoomInfo &&
-      persistentRoomInfo.type === 'movie' &&
-      (!currentRoom || persistentRoomInfo.roomId === currentRoom.roomId) &&
-      !isJoined
-    ) {
-      joinedRoomIdRef.current = persistentRoomInfo.roomId;
+  // The room store may restore the connection after this view mounts.
+  const restoredRoom = persistentRoom && persistentRoomInfo?.type === 'movie' &&
+    (!currentRoom || persistentRoomInfo.roomId === currentRoom.roomId) ? persistentRoomInfo : null;
+  const [lastRestored, setLastRestored] = useState<string | undefined>();
+  if (lastRestored !== restoredRoom?.roomId) {
+    setLastRestored(restoredRoom?.roomId);
+    if (restoredRoom && !isJoined) {
       setLivekitData({
-        serverUrl: persistentRoomInfo.serverUrl,
-        token: persistentRoomInfo.token,
-        roomName: persistentRoomInfo.roomName,
-        displayName: persistentRoomInfo.displayName,
+        serverUrl: restoredRoom.serverUrl, token: restoredRoom.token,
+        roomName: restoredRoom.roomName, displayName: restoredRoom.displayName,
       });
       setCallType('livekit');
       setIsJoined(true);
     }
-  }, [persistentRoom, persistentRoomInfo, currentRoom?.roomId, isJoined]);
+  }
+  useEffect(() => {
+    if (restoredRoom && isJoined) joinedRoomIdRef.current = restoredRoom.roomId;
+  }, [restoredRoom, isJoined]);
 
   const handleJoinRoom = async (roomIdToJoin?: string) => {
     const targetRoomId = roomIdToJoin || currentRoom?.roomId;
@@ -117,6 +118,9 @@ export const MovieNightView: React.FC<MovieNightViewProps> = ({
     }
 
     clearExplicitlyLeft(targetRoomId);
+    if (currentRoom?.roomName) {
+      clearExplicitlyLeft(currentRoom.roomName);
+    }
     inFlightJoinRef.current = true;
     setIsJoining(true);
     try {
@@ -140,21 +144,6 @@ export const MovieNightView: React.FC<MovieNightViewProps> = ({
       inFlightJoinRef.current = false;
     }
   };
-
-  // Auto join room if active, unless explicitly left by user
-  useEffect(() => {
-    if (
-      currentRoom &&
-      currentRoom.status !== 'ended' &&
-      !isJoined &&
-      !isJoining &&
-      !inFlightJoinRef.current &&
-      joinedRoomIdRef.current !== currentRoom.roomId &&
-      !explicitlyLeftRoomIds.includes(currentRoom.roomId)
-    ) {
-      handleJoinRoom(currentRoom.roomId);
-    }
-  }, [currentRoom?.roomId, currentRoom?.status, isJoined, isJoining, explicitlyLeftRoomIds]);
 
   // Sync incoming Socket.IO reactions to floating emojis
   const lastReactionIdRef = useRef<string | null>(null);
@@ -188,12 +177,7 @@ export const MovieNightView: React.FC<MovieNightViewProps> = ({
   // Send reaction via Socket.IO
   const sendReaction = (emoji: string) => {
     soundEffects.playPop();
-    const localId = `local-${Date.now()}-${Math.random()}`;
-    const reaction = {
-      id: localId,
-      emoji,
-      x: 20 + Math.random() * 60,
-    };
+    const reaction = createReaction(emoji);
     setReactions((items) => [...items, reaction]);
     window.setTimeout(() => {
       setReactions((items) => items.filter((item) => item.id !== reaction.id));
@@ -233,22 +217,32 @@ export const MovieNightView: React.FC<MovieNightViewProps> = ({
   const handleLeaveRoom = () => {
     soundManager.playPing();
     const leavingId = currentRoom?.roomId || joinedRoomIdRef.current;
+    if (leavingId) {
+      markExplicitlyLeft(leavingId);
+    }
+    if (currentRoom?.roomName) {
+      markExplicitlyLeft(currentRoom.roomName);
+    }
     joinedRoomIdRef.current = null;
     inFlightJoinRef.current = false;
     setIsJoined(false);
     setLivekitData(null);
     if (leavingId) {
-      useMediaRoomStore.getState().leaveRoom(true);
+      leaveTogetherRoom(leavingId).catch(() => {});
+      useMediaRoomStore.getState().leaveRoom(true, leavingId);
     }
   };
 
   const handleEndSession = async () => {
     soundEffects.playPop();
     const endingId = activeRoomId || currentRoom?.roomId || joinedRoomIdRef.current;
+    handleLeaveRoom();
     if (endingId) {
       await endTogetherRoom(endingId);
     }
-    handleLeaveRoom();
+    if (couple?.id && endingId) {
+      endActivitySession(couple.id, endingId).catch(() => {});
+    }
     onSessionEnded?.();
   };
 
@@ -307,15 +301,27 @@ export const MovieNightView: React.FC<MovieNightViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => handleJoinRoom(currentRoom.roomId)}
-          disabled={isJoining}
-          className="w-full py-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-chunky font-bold text-base border-2 border-[var(--border)] shadow-[0_4px_0_var(--shadow-color)] active:translate-y-1 active:shadow-none transition-all cursor-pointer flex items-center justify-center gap-2"
-        >
-          <GoogleIcon name="auto_awesome" size={20} filled className="animate-pulse" />
-          <span>{isJoining ? 'Entering Theater…' : isFromPartner ? `Join ${hostName}'s Theater 🍿` : 'Enter Theater 🚪'}</span>
-        </button>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <button
+            type="button"
+            onClick={() => handleJoinRoom(currentRoom.roomId)}
+            disabled={isJoining}
+            className="flex-1 py-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-chunky font-bold text-base border-2 border-[var(--border)] shadow-[0_4px_0_var(--shadow-color)] active:translate-y-1 active:shadow-none transition-all cursor-pointer flex items-center justify-center gap-2"
+          >
+            <GoogleIcon name="auto_awesome" size={20} filled className="animate-pulse" />
+            <span>{isJoining ? 'Entering Theater…' : isFromPartner ? `Join ${hostName}'s Theater 🍿` : 'Enter Theater 🚪'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleEndSession}
+            className="px-5 py-4 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-ui font-bold text-sm border-2 border-rose-500/30 transition-all cursor-pointer flex items-center justify-center gap-2"
+            title="End movie night for both partners"
+          >
+            <GoogleIcon name="logout" size={18} />
+            <span>End Session</span>
+          </button>
+        </div>
       </div>
     );
   }
@@ -490,6 +496,7 @@ export const MovieNightView: React.FC<MovieNightViewProps> = ({
                   <LiveKitMediaRoom
                     serverUrl={livekitData.serverUrl}
                     token={livekitData.token}
+                    roomId={currentRoom?.roomId}
                     roomName={livekitData.roomName}
                     displayName={livekitData.displayName}
                     type="movie"

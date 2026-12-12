@@ -25,7 +25,7 @@ export const NudgeAlarmOverlay: React.FC = () => {
     return () => {
       soundManager.stopLevel4Alarm();
     };
-  }, [showOverlay, activeNudge?.level]);
+  }, [showOverlay, activeNudge]);
 
   if (!showOverlay || !activeNudge) return null;
 

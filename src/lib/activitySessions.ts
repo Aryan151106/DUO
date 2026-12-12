@@ -1,3 +1,4 @@
+import { useScopeChange } from './useScopeChange';
 import {
   collection,
   doc,
@@ -355,11 +356,12 @@ export async function updateMovieState(
 export function useActiveSession(coupleId: string | null): ActivitySession | null {
   const [activeSession, setActiveSession] = useState<ActivitySession | null>(null);
 
+  if (useScopeChange(coupleId)) {
+    setActiveSession(null);
+  }
+
   useEffect(() => {
-    if (!coupleId) {
-      setActiveSession(null);
-      return;
-    }
+    if (!coupleId) return;
 
     // In demo mode or when unauthenticated, listen strictly to duoBroadcast instead of Firestore
     if (isDemoSession(coupleId)) {
@@ -454,11 +456,12 @@ export function useActiveSession(coupleId: string | null): ActivitySession | nul
 export function useSessionDoc(coupleId: string | null, sessionId: string | null): ActivitySession | null {
   const [session, setSession] = useState<ActivitySession | null>(null);
 
+  if (useScopeChange(JSON.stringify([coupleId, sessionId]))) {
+    setSession(null);
+  }
+
   useEffect(() => {
-    if (!coupleId || !sessionId || isDemoSession(coupleId)) {
-      setSession(null);
-      return;
-    }
+    if (!coupleId || !sessionId || isDemoSession(coupleId)) return;
 
     const docRef = doc(db, 'couples', coupleId, 'sessions', sessionId);
     const unsubscribe = onSnapshot(

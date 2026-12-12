@@ -50,7 +50,7 @@ class SoundManager {
     if ('vibrate' in navigator) {
       try {
         navigator.vibrate(pattern);
-      } catch (e) {
+      } catch {
         // Ignore if blocked
       }
     }
@@ -283,7 +283,7 @@ class SoundManager {
     if (this.ambientSource) {
       try {
         (this.ambientSource as any).stop();
-      } catch (e) {}
+      } catch {}
       this.ambientSource = null;
     }
   }

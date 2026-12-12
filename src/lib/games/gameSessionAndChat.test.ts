@@ -109,8 +109,8 @@ describe('Game Session Persistence & Navigation State', () => {
     const restored = loadLocalSession('tic-tac-toe');
     expect(restored).not.toBeNull();
     expect(restored?.currentTurnPlayerId).toBe('p2');
-    expect((restored?.state as any).board[0]).toBe('X');
-    expect((restored?.state as any).board[4]).toBe('O');
+    expect((restored?.state as any)?.board?.[0]).toBe('X');
+    expect((restored?.state as any)?.board?.[4]).toBe('O');
     expect(restored?.chatMessages?.length).toBe(1);
     expect(restored?.chatMessages?.[0].text).toBe('Good luck darling!');
 

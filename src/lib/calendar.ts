@@ -196,7 +196,7 @@ export function formatEventTime(
       minute: '2-digit',
       hour12,
     }).format(d);
-  } catch (e) {
+  } catch {
     return 'Timed';
   }
 }
@@ -235,7 +235,7 @@ export function formatDualTimezone(
     }).format(d);
 
     return `${partnerName}'s ${partnerTime} (your ${viewerTime})`;
-  } catch (e) {
+  } catch {
     return 'All day';
   }
 }

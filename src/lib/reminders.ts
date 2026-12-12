@@ -40,7 +40,7 @@ export const useReminderStore = create<ReminderStore>((set) => ({
       const perm = await Notification.requestPermission();
       set({ permissionStatus: perm });
       return perm;
-    } catch (e) {
+    } catch {
       set({ permissionStatus: 'denied' });
       return 'denied';
     }

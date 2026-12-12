@@ -1,3 +1,6 @@
+import { useScopeChange } from '../../lib/useScopeChange';
+import { wallTime } from '../../../functions/src/taskSchedule';
+import { getTodayForTimezone } from '../../lib/time';
 import React, { useState, useEffect } from 'react';
 import { useAuthStore } from '../../lib/store';
 import { duoDataStore } from '../../lib/dataStore';
@@ -62,8 +65,9 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
 }) => {
   const { currentUser, partnerUser, couple } = useAuthStore();
   const queryClient = useQueryClient();
+  const [saving, setSaving] = useState(false);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getTodayForTimezone(currentUser.timezone);
   const [taskDate, setTaskDate] = useState<string>(initialDate || defaultDate || todayStr);
   const [startTime, setStartTime] = useState<string>(initialTime || preFillTime || '');
   const [title, setTitle] = useState('');
@@ -103,19 +107,13 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
     };
   }, [isOpen]);
 
-  // Reset or initialize when opened
-  useEffect(() => {
-    if (isOpen) {
-      if (initialDate) setTaskDate(initialDate);
-      if (initialTime) setStartTime(initialTime);
-      if (initialAssignedTo) {
-        setAssignedTo(initialAssignedTo);
-      } else {
-        setAssignedTo(currentUser.id);
-      }
-      setNotifyPartner(initialAssignedTo === partnerUser.id);
-    }
-  }, [isOpen, initialDate, initialTime, initialAssignedTo, currentUser.id, partnerUser.id]);
+  const [uploadId] = useState(() => crypto.randomUUID());
+  if (useScopeChange(isOpen) && isOpen) {
+    setTaskDate(initialDate || defaultDate || todayStr);
+    setStartTime(initialTime || preFillTime || '');
+    setAssignedTo(initialAssignedTo || currentUser.id);
+    setNotifyPartner(initialAssignedTo === partnerUser.id);
+  }
 
   if (!isOpen) return null;
 
@@ -126,7 +124,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
   let partnerTimeHint: string | null = null;
   if (startTime) {
     try {
-      const localDate = new Date(`${taskDate}T${startTime}:00`);
+      const localDate = new Date(wallTime(taskDate, startTime, currentUser.timezone));
       const partnerFmt = new Intl.DateTimeFormat('en-US', {
         timeZone: partnerUser.timezone,
         hour: 'numeric',
@@ -151,7 +149,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (!title.trim() || saving) return;
 
     soundManager.playPing();
 
@@ -159,7 +157,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
     let startAtUtc: string | null = null;
     if (startTime) {
       try {
-        const localDate = new Date(`${taskDate}T${startTime}:00`);
+        const localDate = new Date(wallTime(taskDate, startTime, currentUser.timezone));
         startAtUtc = localDate.toISOString();
       } catch {
         startAtUtc = null;
@@ -175,7 +173,8 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
           assignedTo === partnerUser.id ? partnerUser.id : currentUser.id,
           alsoRemindMe,
           personalMessage,
-          customReminderTime || undefined
+          customReminderTime || undefined,
+          currentUser.timezone
         )
       : [];
 
@@ -183,6 +182,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
 
     if (!isDemo && couple?.id) {
       try {
+        setSaving(true);
         await useTaskStore.getState().createTask(couple.id, {
           couple_id: couple.id,
           title: title.trim(),
@@ -201,21 +201,14 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
           attachments,
           doodle_url: attachedDoodleUrl || undefined,
           completed_at: null,
-        });
+        }, notifyPartner);
 
-        if (assignedTo === partnerUser.id) {
-          useNotificationStore.getState().sendNotification({
-            coupleId: couple.id,
-            senderId: currentUser.id,
-            senderName: currentUser.displayName,
-            type: 'task',
-            title: 'New Task for You 📋',
-            body: `${currentUser.displayName} assigned: "${title.trim()}"`,
-            deepLink: '/?action=today',
-          });
-        }
       } catch (err) {
         console.error('Failed to add Firestore task via useTaskStore:', err);
+        window.alert('Could not save this task. Your edits are still here.');
+        return;
+      } finally {
+        setSaving(false);
       }
     } else {
       const newTask: TaskItem = {
@@ -244,7 +237,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
 
       broadcastEvent('TASK_MUTATION', { action: 'insert', task: newTask }, currentUser.id, couple?.id || '');
 
-      if (assignedTo === partnerUser.id) {
+      if (notifyPartner && assignedTo === partnerUser.id) {
         useNotificationStore.getState().sendNotification({
           coupleId: 'couple-duo-main',
           senderId: currentUser.id,
@@ -431,6 +424,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
                   onClick={() => {
                     soundEffects.playPop();
                     setAssignedTo(currentUser.id);
+                    setNotifyPartner(false);
                   }}
                   className={`flex-1 py-1.5 rounded-lg text-xs font-ui font-bold transition-all cursor-pointer ${
                     assignedTo === currentUser.id
@@ -445,6 +439,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
                   onClick={() => {
                     soundEffects.playPop();
                     setAssignedTo(partnerUser.id);
+                    setNotifyPartner(true);
                   }}
                   className={`flex-1 py-1.5 rounded-lg text-xs font-ui font-bold transition-all cursor-pointer truncate px-2 ${
                     assignedTo === partnerUser.id
@@ -551,7 +546,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
                   className="rounded border-[var(--border)] text-[var(--accent)]"
                 />
                 <span className="font-chunky text-xs font-bold text-[var(--text)]">
-                  Notify {partnerUser.displayName} about this task
+                  {assignedTo === partnerUser.id ? `Notify ${partnerUser.displayName} about this task` : 'Remind me about this task'}
                 </span>
               </label>
               <Bell className="w-4 h-4 text-[var(--accent)]" />
@@ -603,7 +598,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <span className="text-[11px] font-ui text-[var(--text-muted)]">
-                      Personal note for {partnerUser.displayName} (max 140 chars):
+                      Reminder note (max 140 characters)
                     </span>
                     <div className="flex items-center gap-1">
                       {EMOJI_ROW.map((em) => (
@@ -659,7 +654,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
               <AttachmentPicker
                 spaceId={couple?.id || 'couple-duo-main'}
                 folder="tasks"
-                parentId={`task-new-${Date.now()}`}
+                parentId={`task-new-${uploadId}`}
                 uploadedBy={currentUser.id}
                 onAttachmentsReady={(newAtts) => {
                   setAttachments((prev) => [...prev, ...newAtts]);
@@ -686,7 +681,7 @@ export const CreateTaskModal: React.FC<CreateTaskModalProps> = ({
               Cancel
             </button>
             <button
-              type="submit"
+              type="submit" disabled={saving}
               className="px-5 py-2.5 min-h-[44px] rounded-2xl bg-[var(--accent)] text-[var(--text)] border-2 border-[var(--border)] font-chunky text-xs font-bold shadow-[0_3px_0_var(--shadow-color)] active:translate-y-0.5 active:shadow-none transition-transform cursor-pointer"
             >
               Add Shared Mission

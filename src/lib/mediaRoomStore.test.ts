@@ -218,4 +218,43 @@ describe('mediaRoomStore', () => {
     expect(useMediaRoomStore.getState().pipMode).toBe('in-app');
     expect(useMediaRoomStore.getState().pipNotice).toContain('not supported');
   });
+
+  it('records roomId, roomName, and explicit roomIdentifier in explicitlyLeftRoomIds on leaveRoom', async () => {
+    const store = useMediaRoomStore.getState();
+
+    // Connect to room with distinct roomId and roomName
+    const info: ActiveRoomInfo = {
+      roomId: 'study-couple-999',
+      roomName: 'duo-couple-999-study',
+      serverUrl: 'wss://test.livekit.cloud',
+      token: 'demo-token',
+      type: 'study',
+      displayName: 'Test Partner',
+    };
+
+    await store.joinRoom(info);
+    expect(useMediaRoomStore.getState().activeRoomInfo?.roomId).toBe('study-couple-999');
+
+    // Explicit leave with passed document identifier
+    await useMediaRoomStore.getState().leaveRoom(true, 'study-couple-999');
+
+    const leftIds = useMediaRoomStore.getState().explicitlyLeftRoomIds;
+    expect(leftIds).toContain('study-couple-999');
+    expect(leftIds).toContain('duo-couple-999-study');
+    expect(useMediaRoomStore.getState().activeRoomInfo).toBeNull();
+  });
+
+  it('markExplicitlyLeft adds ids idempotently and clearExplicitlyLeft removes them', () => {
+    const store = useMediaRoomStore.getState();
+
+    store.markExplicitlyLeft('movie-123');
+    store.markExplicitlyLeft('movie-123'); // duplicate
+    expect(useMediaRoomStore.getState().explicitlyLeftRoomIds).toEqual(['movie-123']);
+
+    store.markExplicitlyLeft('duo-couple-movie');
+    expect(useMediaRoomStore.getState().explicitlyLeftRoomIds).toEqual(['movie-123', 'duo-couple-movie']);
+
+    store.clearExplicitlyLeft('movie-123');
+    expect(useMediaRoomStore.getState().explicitlyLeftRoomIds).toEqual(['duo-couple-movie']);
+  });
 });

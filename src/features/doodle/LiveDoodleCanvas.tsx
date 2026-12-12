@@ -37,7 +37,8 @@ import {
   Star,
   Minus,
 } from 'lucide-react';
-import { ColorPicker, PRESET_SWATCHES } from './ColorPicker';
+import { ColorPicker } from './ColorPicker';
+import { PRESET_SWATCHES } from './colors';
 
 type ShapeKind = 'line' | 'circle' | 'rectangle' | 'heart' | 'star';
 type ToolKind = 'pen' | 'marker' | 'highlighter' | 'spray' | 'neon' | 'calligraphy' | 'shape';
@@ -371,7 +372,7 @@ export const LiveDoodleCanvas: React.FC = () => {
 
     const handleMessage = (e: MessageEvent<RealtimeEnvelope>) => {
       const data = e.data;
-      if (!data || data.senderId === currentUser.id) return;
+      if (!data || data.coupleId !== (couple?.id || '') || data.senderId === currentUser.id) return;
 
       if (data.type === 'DOODLE_STROKE') {
         const stroke = data.payload as DoodleStroke;
@@ -388,6 +389,7 @@ export const LiveDoodleCanvas: React.FC = () => {
         setTimeout(() => setPartnerDrawing(false), 800);
       } else if (data.type === 'DOODLE_CLEAR') {
         setStrokes([]);
+        setRedoStack([]);
       }
     };
 
@@ -398,17 +400,7 @@ export const LiveDoodleCanvas: React.FC = () => {
         bc.removeEventListener('message', handleMessage);
       };
     }
-  }, [currentUser.id]);
-
-  // Clean up RAF on unmount
-  useEffect(() => {
-    return () => {
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-    };
-  }, []);
+  }, [currentUser.id, couple?.id]);
 
   const currentStrokeRef = useRef<DoodleStroke | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -465,7 +457,7 @@ export const LiveDoodleCanvas: React.FC = () => {
       };
       (newStroke as any).isFilled = shapeFill;
       currentStrokeRef.current = newStroke;
-      setCurrentStroke(newStroke);
+      setCurrentStroke({ ...newStroke, points: [...newStroke.points] });
     }
     // 2-Finger Pinch / Pan Start
     else if (activePointersRef.current.size === 2) {
@@ -540,23 +532,35 @@ export const LiveDoodleCanvas: React.FC = () => {
     } catch {}
     activePointersRef.current.delete(e.pointerId);
 
-    if (activePointersRef.current.size === 0) {
-      initialPinchDistRef.current = null;
-      initialViewBoxRef.current = null;
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
-      }
-      const finishedStroke = currentStrokeRef.current;
-      if (finishedStroke && finishedStroke.points.length > 0) {
-        setStrokes((prev) => [...prev, finishedStroke]);
-        setRedoStack([]);
-        broadcastEvent('DOODLE_STROKE', finishedStroke, currentUser.id, couple?.id || '');
-        currentStrokeRef.current = null;
-        setCurrentStroke(null);
-      }
-    }
+    if (activePointersRef.current.size === 0) finishGesture();
   };
+
+  const finishGesture = React.useCallback(() => {
+    activePointersRef.current.clear();
+    initialPinchDistRef.current = null;
+    initialViewBoxRef.current = null;
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current);
+      rafIdRef.current = null;
+    }
+    const finishedStroke = currentStrokeRef.current;
+    if (finishedStroke && finishedStroke.points.length > 0) {
+      setStrokes((prev) => [...prev, finishedStroke]);
+      setRedoStack([]);
+      broadcastEvent('DOODLE_STROKE', finishedStroke, currentUser.id, couple?.id || '');
+      currentStrokeRef.current = null;
+      setCurrentStroke(null);
+    }
+  }, [currentUser.id, couple?.id]);
+
+  // A tab can hide the SVG before pointerup arrives.
+  React.useLayoutEffect(() => {
+    window.addEventListener('blur', finishGesture);
+    return () => {
+      window.removeEventListener('blur', finishGesture);
+      finishGesture();
+    };
+  }, [finishGesture]);
 
   const handlePointerCancel = (e: React.PointerEvent<SVGSVGElement>) => {
     handlePointerUp(e);
@@ -585,11 +589,10 @@ export const LiveDoodleCanvas: React.FC = () => {
   // Undo & Redo
   const handleUndo = () => {
     soundEngine.play('msg-pop', { force: true });
-    setStrokes((prev) => {
-      if (!prev.length) return prev;
-      setRedoStack((redo) => [...redo, prev[prev.length - 1]]);
-      return prev.slice(0, -1);
-    });
+    const last = strokes[strokes.length - 1];
+    if (!last) return;
+    setRedoStack((redo) => [...redo, last]);
+    setStrokes((prev) => prev.slice(0, -1));
   };
 
   const handleRedo = () => {
@@ -609,7 +612,7 @@ export const LiveDoodleCanvas: React.FC = () => {
 
   // Send Doodle to chat
   const handleSendToChat = async () => {
-    if (strokes.length === 0 || sendStatus === 'sending' || !couple?.id || !svgRef.current) return;
+    if (strokes.length === 0 || sendStatus === 'sending' || sendStatus === 'sent' || !couple?.id || !svgRef.current) return;
 
     setSendStatus('sending');
     setSendProgress(5);
@@ -631,11 +634,10 @@ export const LiveDoodleCanvas: React.FC = () => {
       soundEngine.play('msg-ding', { force: true });
 
       setTimeout(() => {
-        setStrokes([]);
-        setCaption('');
-        setIsNoteExpanded(false);
+        setStrokes((latest) => latest === strokes ? [] : latest);
+        setCaption((latest) => latest === caption ? '' : latest);
         setSendStatus('idle');
-        setTab('chat');
+        if (useAuthStore.getState().activeTab === 'doodle') setTab('chat');
       }, 900);
     } catch (err: any) {
       console.error('[LiveDoodleCanvas] Failed to upload doodle:', err);
@@ -664,6 +666,7 @@ export const LiveDoodleCanvas: React.FC = () => {
           onClick={() => setIsToolsOpen(!isToolsOpen)}
           className="pointer-events-auto px-3.5 py-2 rounded-2xl bg-[var(--surface)]/90 backdrop-blur-md border-2 border-[var(--border)] shadow-[0_2px_0_var(--shadow-color)] hover:bg-[var(--surface-2)] flex items-center gap-2 font-ui text-xs font-bold text-[var(--text)] transition-transform active:scale-95 cursor-pointer"
           title="Open drawing tools"
+          aria-expanded={isToolsOpen}
           aria-label="Toggle drawing tools panel"
         >
           <Sliders className="w-4 h-4 text-[var(--accent)]" />
@@ -808,13 +811,14 @@ export const LiveDoodleCanvas: React.FC = () => {
         <div className="flex-1 min-w-0">
           <input
             type="text"
+            aria-label="Doodle caption"
             value={caption}
             onFocus={() => setIsNoteExpanded(true)}
             onBlur={() => !caption && setIsNoteExpanded(false)}
             onChange={(e) => setCaption(e.target.value)}
             placeholder="Add an optional sweet note…"
             maxLength={100}
-            className={`w-full px-3 py-2 rounded-2xl bg-[var(--surface-2)] border-2 border-[var(--border)] text-xs font-ui text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none transition-all ${
+            className={`w-full px-3 py-2 rounded-2xl bg-[var(--surface-2)] border-2 border-[var(--border)] text-base font-ui text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none transition-all ${
               isNoteExpanded ? 'ring-2 ring-[var(--accent)]' : ''
             }`}
           />
@@ -833,8 +837,8 @@ export const LiveDoodleCanvas: React.FC = () => {
           <button
             type="button"
             onClick={handleSendToChat}
-            disabled={strokes.length === 0 || sendStatus === 'sending'}
-            className="h-10 px-5 rounded-2xl bg-[var(--partner-a)] text-white border-2 border-[var(--border)] font-chunky font-bold text-xs shadow-[0_2px_0_var(--shadow-color)] disabled:opacity-40 disabled:cursor-not-allowed active:translate-y-0.5 transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+            disabled={strokes.length === 0 || sendStatus === 'sending' || sendStatus === 'sent'}
+            className="h-11 px-4 rounded-2xl bg-[var(--accent)] text-[var(--on)] border-2 border-[var(--border)] font-chunky font-bold text-xs shadow-[0_2px_0_var(--shadow-color)] disabled:opacity-40 disabled:cursor-not-allowed active:translate-y-0.5 transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
           >
             {sendStatus === 'sending' ? (
               <>

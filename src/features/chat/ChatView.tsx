@@ -84,6 +84,7 @@ export const ChatView: React.FC = () => {
 
   // Message Action Context Menu state
   const [contextMenuMsgId, setContextMenuMsgId] = useState<string | null>(null);
+  const [failedAvatar, setFailedAvatar] = useState<string>();
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [showChatSettings, setShowChatSettings] = useState(false);
   const [showStarredModal, setShowStarredModal] = useState(false);
@@ -511,9 +512,8 @@ export const ChatView: React.FC = () => {
     return () => window.clearInterval(staleCheck);
   }, []);
 
-  const handleSendMessage = useCallback(
-    async (textToSend: string) => {
-      if (!textToSend.trim()) return;
+  const handleSendMessage = async (textToSend: string) => {
+      if (!textToSend.trim()) return false;
 
       soundManager.playPing();
       const currentReply = replyTarget
@@ -590,9 +590,7 @@ export const ChatView: React.FC = () => {
         } catch (err) {
           setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
           console.error('Firestore message send failed:', err);
-          if (inputRef.current) inputRef.current.value = textToSend;
-          window.alert('Message could not be sent. Please check your connection and try again.');
-          return;
+          return false;
         }
       } else {
         const currentMessages = duoDataStore.getMessages();
@@ -603,22 +601,15 @@ export const ChatView: React.FC = () => {
 
       queryClient.invalidateQueries({ queryKey: ['messages'] });
       setTimeout(() => scrollToBottom('smooth'), 50);
-    },
-    [
-      replyTarget,
-      currentUser.id,
-      currentUser.displayName,
-      partnerUser.displayName,
-      handleBroadcastTyping,
-      couple,
-      isDemo,
-      scrollToBottom,
-      queryClient,
-    ]
-  );
+      return true;
+  };
 
   const handleSendAttachments = async (attachments: FileAttachment[], caption?: string) => {
     soundManager.playPing();
+    if (!isDemo && !couple?.id) throw new Error('Reconnect to your space before sending files.');
+    if (!isDemo && new Blob([JSON.stringify({ attachments, caption })]).size > 980000) {
+      throw new Error('These files exceed the inline message limit. Send fewer files or enable Cloud Storage.');
+    }
     const tempId = `msg-media-${Date.now()}`;
     const currentReply = replyTarget
       ? {
@@ -683,6 +674,7 @@ export const ChatView: React.FC = () => {
 
         // Index attachments into Shared Media Vault
         for (const att of attachments) {
+          if (att.type === 'document') continue;
           void indexSharedMediaItem(couple.id, {
             id: att.id,
             category: att.type === 'video' ? 'videos' : 'photos',
@@ -703,13 +695,16 @@ export const ChatView: React.FC = () => {
       } catch (err) {
         setOptimisticMessages((prev) => prev.filter((m) => m.id !== tempId));
         console.error('Firestore attachment message send failed:', err);
-        window.alert('The file uploaded but could not be sent to chat. Please try again.');
-        return;
+        throw new Error('Files uploaded but chat delivery failed. Retry to send without uploading again.');
       }
     } else {
       const currentMessages = duoDataStore.getMessages();
       const updated = [...currentMessages, newMsg];
-      duoDataStore.saveMessages(updated);
+      try {
+        duoDataStore.saveMessages(updated);
+      } catch {
+        throw new Error('Could not save the demo message. Check browser storage or try smaller files.');
+      }
       broadcastEvent('MESSAGE_SENT', newMsg, currentUser.id, couple?.id || '');
     }
 
@@ -944,7 +939,7 @@ export const ChatView: React.FC = () => {
   );
 
   const handleBubbleTouchStart = (msgId: string, event?: React.TouchEvent) => {
-    void event;
+    if ((event?.target as Element | undefined)?.closest('button, a, input, video, [role=dialog]')) return;
     longPressTimerRef.current = window.setTimeout(() => {
       setSelectedReactionMsgId(msgId);
       soundEngine.vibrate(50);
@@ -967,6 +962,7 @@ export const ChatView: React.FC = () => {
   };
 
   const handleSwipeStart = (msgId: string, event: React.PointerEvent<HTMLDivElement>) => {
+    if ((event.target as Element).closest('button, a, input, video, [role=dialog]')) return;
     if (event.button !== 0 || window.getSelection()?.toString()) return;
     swipePointerRef.current = { id: msgId, x: event.clientX, y: event.clientY, pointerId: event.pointerId };
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -1050,18 +1046,6 @@ export const ChatView: React.FC = () => {
     soundEffects.playPop();
     setContextMenuMsgId(null);
 
-    // Delete associated files from storage and remove from sharedMedia index
-    if (msg.attachments && msg.attachments.length > 0) {
-      for (const att of msg.attachments) {
-        if (att.path) {
-          deleteAttachmentFile(att.path).catch(console.warn);
-        }
-        if (couple?.id) {
-          void removeSharedMediaItem(couple.id, att.id);
-        }
-      }
-    }
-
     if (isDemo) {
       const currentMessages = duoDataStore.getMessages();
       const updated = currentMessages.map((m) =>
@@ -1070,17 +1054,37 @@ export const ChatView: React.FC = () => {
               ...m,
               content: 'This message was deleted',
               attachments: [],
+              metadata: {}, media_url: '', mediaUrl: '',
               deleted_for_everyone: true,
             }
           : m
       );
       duoDataStore.saveMessages(updated);
     } else if (couple?.id) {
-      await updateMessage(couple.id, msg.id, {
-        content: 'This message was deleted',
-        attachments: [],
-        deletedForEveryone: true,
-      });
+      try {
+        await updateMessage(couple.id, msg.id, {
+          content: 'This message was deleted',
+          attachments: [],
+          metadata: {},
+          mediaUrl: '',
+          media_url: '',
+          deletedForEveryone: true,
+        });
+      } catch (error) {
+        console.error('Message deletion failed', error);
+        window.alert('Could not delete this message. Please try again.');
+        return;
+      }
+
+      // Only remove stored files after the message update is committed.
+      const paths = new Set<string>();
+      for (const attachment of msg.attachments ?? []) {
+        if (attachment.path) paths.add(attachment.path);
+        if (attachment.thumbnailPath) paths.add(attachment.thumbnailPath);
+        void removeSharedMediaItem(couple.id, attachment.id);
+      }
+      if (msg.message_type === 'voice' && msg.metadata?.storagePath) paths.add(msg.metadata.storagePath);
+      for (const path of paths) void deleteAttachmentFile(path);
     }
     queryClient.invalidateQueries({ queryKey: ['messages'] });
   };
@@ -1111,11 +1115,12 @@ export const ChatView: React.FC = () => {
       <div className="card w-full max-w-3xl mx-auto p-2 sm:p-3 flex items-center justify-between mb-1.5 shrink-0 z-10 shadow-xs">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
           <div className="relative shrink-0">
-            <img
-              src={partnerUser.avatarUrl}
-              alt={partnerUser.displayName}
-              className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl object-cover border-2 border-[var(--partner-b)] shadow-xs"
-            />
+            <div aria-hidden="true" className="w-9 h-9 sm:w-11 sm:h-11 grid place-items-center overflow-hidden rounded-xl sm:rounded-2xl border-2 border-[var(--partner-b)] bg-[var(--surface-2)] font-ui font-bold shadow-xs">
+              {partnerUser.avatarUrl && failedAvatar !== partnerUser.avatarUrl ? (
+                <img src={partnerUser.avatarUrl} alt="" className="w-full h-full object-cover"
+                  onError={() => setFailedAvatar(partnerUser.avatarUrl)} />
+              ) : (nickname || partnerUser.displayName || '?').slice(0, 1).toUpperCase()}
+            </div>
             {isPartnerOnline && showActiveStatus && (
               <div className="presence-dot absolute -bottom-1 -right-1 w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-full bg-[var(--success)] border-2 border-[var(--surface)]" />
             )}
@@ -1131,7 +1136,7 @@ export const ChatView: React.FC = () => {
                   {nickname || partnerUser.displayName} is {partnerRecording ? 'recording audio…' : 'typing…'}
                 </span>
               ) : isPartnerOnline && showActiveStatus ? (
-                'Online together 🟢'
+                <span>Online<span className="hidden sm:inline"> together</span></span>
               ) : (
                 showActiveStatus ? formatLastSeen() : 'Active status hidden'
               )}
@@ -1328,7 +1333,7 @@ export const ChatView: React.FC = () => {
         {dayGroups.map((group) => (
           <div key={group.dateKey} className="space-y-1.5">
             {/* Sticky Day Separator Badge */}
-            <div className="flex items-center justify-center my-3 sticky top-1 z-10 pointer-events-none">
+            <div className="flex items-center justify-center my-3 pointer-events-none">
               <span className="sep pointer-events-auto">
                 {group.label}
               </span>
@@ -1363,7 +1368,7 @@ export const ChatView: React.FC = () => {
                     transform: swipeState && swipeState.id === msg.id ? `translateX(${swipeState.x}px)` : undefined,
                     touchAction: 'pan-y',
                   }}
-                  onClick={() => handleBubbleClick(msg.id)}
+                  onClick={event => { if (!(event.target as Element).closest('button, a, input, video')) handleBubbleClick(msg.id); }}
                   onTouchStart={(e) => handleBubbleTouchStart(msg.id, e)}
                   onTouchMove={(e) => handleBubbleTouchMove(e)}
                   onTouchEnd={handleBubbleTouchEnd}
@@ -1371,7 +1376,7 @@ export const ChatView: React.FC = () => {
                     e.preventDefault();
                     setContextMenuMsgId(contextMenuMsgId === msg.id ? null : msg.id);
                   }}
-                  className={`m ${isMe ? 'me' : ''} relative text-[15px] font-body transition-all border-2 border-[var(--border)] shadow-[0_2px_0_var(--shadow-color)] ${
+                  className={`m ${!isDeletedEveryone && msg.attachments?.length ? 'chat-media' : ''} ${isMe ? 'me' : ''} relative text-[15px] font-body transition-all border-2 border-[var(--border)] shadow-[0_2px_0_var(--shadow-color)] ${
                     isDeletedEveryone
                       ? 'bg-[var(--surface-2)] text-[var(--text-muted)] italic'
                       : isMe
@@ -1381,7 +1386,7 @@ export const ChatView: React.FC = () => {
                   role="button"
                   tabIndex={0}
                   onKeyDown={(event) => {
-                    if (event.key === 'Enter') handleBubbleClick(msg.id);
+                    if (event.target === event.currentTarget && event.key === 'Enter') handleBubbleClick(msg.id);
                   }}
                 >
                   {swipeState?.id === msg.id && (
@@ -1809,7 +1814,7 @@ export const ChatView: React.FC = () => {
 
       {/* Isolated High-Performance Chat Input Composer */}
       <div className="w-full max-w-3xl mx-auto mt-auto shrink-0 z-10">
-        <ChatInputComposer
+        <ChatInputComposer isDemo={isDemo}
           partnerName={nickname || partnerUser.displayName}
           spaceId={couple?.id || 'couple-duo-main'}
           currentUserId={currentUser.id}

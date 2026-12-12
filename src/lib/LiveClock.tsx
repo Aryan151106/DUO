@@ -22,7 +22,7 @@ export const LiveClock: React.FC<LiveClockProps> = ({
       try {
         Intl.DateTimeFormat(undefined, { timeZone }).format(now);
         return timeZone;
-      } catch (e) {
+      } catch {
         console.warn(`Invalid timezone: ${timeZone}, falling back to system timezone.`);
       }
     }
@@ -46,7 +46,7 @@ export const LiveClock: React.FC<LiveClockProps> = ({
         second: showSeconds ? '2-digit' : undefined,
         hour12: hour12Config,
       }).format(now);
-    } catch (e) {
+    } catch {
       return now.toLocaleTimeString();
     }
   }, [now, resolvedTz, showSeconds, hour12Config]);
@@ -60,7 +60,7 @@ export const LiveClock: React.FC<LiveClockProps> = ({
         minute: '2-digit',
         hour12: hour12Config,
       }).format(now);
-    } catch (e) {
+    } catch {
       return '';
     }
     // Only recompute when the minute rolls over

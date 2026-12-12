@@ -30,7 +30,7 @@ export const WeekView: React.FC<WeekViewProps> = ({
   // Auto-scroll to current hour minus 1 on initial load
   useEffect(() => {
     if (scrollContainerRef.current) {
-      const currentHour = now.getHours();
+      const currentHour = new Date().getHours();
       const scrollPos = Math.max(0, (currentHour - 1) * 60); // 60px per hour
       scrollContainerRef.current.scrollTop = scrollPos;
     }

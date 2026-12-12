@@ -57,12 +57,12 @@ export const GameLobby: React.FC<GameLobbyProps> = ({
 
       {/* Conflict Alert Banner */}
       {conflict && (
-        <div className="arcade-shake bg-amber-100 border-[3px] border-amber-600 rounded-2xl p-3 sm:p-4 text-center space-y-1 shadow-[4px_4px_0_var(--arcade-ink)]">
-          <div className="flex items-center justify-center gap-2 text-amber-900 font-black text-sm sm:text-base">
+        <div className="arcade-shake bg-amber-100 dark:bg-amber-950/70 border-[3px] border-amber-600 dark:border-amber-500 rounded-2xl p-3 sm:p-4 text-center space-y-1 shadow-[4px_4px_0_var(--arcade-ink)]">
+          <div className="flex items-center justify-center gap-2 text-amber-900 dark:text-amber-200 font-black text-sm sm:text-base">
             <span className="text-lg">⚠️</span>
             <span>Choice Conflict</span>
           </div>
-          <p className="text-xs sm:text-sm font-bold text-amber-800">
+          <p className="text-xs sm:text-sm font-bold text-amber-800 dark:text-amber-300">
             {conflict}
           </p>
         </div>
@@ -133,7 +133,7 @@ export const GameLobby: React.FC<GameLobbyProps> = ({
                 onClick={() => onConfirmReady(!isMyReady, myPlayerId || undefined)}
                 className={`arcade-btn py-2.5 px-6 text-sm font-black transition-all w-full sm:w-auto cursor-pointer ${
                   isMyReady
-                    ? 'bg-amber-300 text-[var(--arcade-ink)]'
+                    ? 'bg-amber-300 text-[#2b2140]'
                     : 'arcade-btn-pink'
                 }`}
               >
@@ -297,7 +297,7 @@ const PlayerSetupPanel: React.FC<PlayerSetupPanelProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-6 gap-1.5 pt-1">
+            <div className="grid grid-cols-6 gap-2 pt-1 px-0.5">
               {C4_COLOR_PALETTE.map((pal) => {
                 const isSelected = (choice.color || '#ff3d5a').toLowerCase() === pal.hex.toLowerCase();
                 return (
@@ -307,7 +307,7 @@ const PlayerSetupPanel: React.FC<PlayerSetupPanelProps> = ({
                     disabled={!canEdit}
                     onClick={() => onSelect({ color: pal.hex, colorName: pal.name })}
                     className={`aspect-square rounded-full border-[3px] border-[var(--arcade-ink)] flex items-center justify-center transition-all cursor-pointer shadow-[2px_2px_0_var(--arcade-ink)] ${
-                      isSelected ? 'ring-4 ring-[var(--arcade-ink)] scale-110' : 'hover:scale-105 active:scale-95'
+                      isSelected ? 'ring-2 ring-offset-2 ring-[var(--arcade-ink)] scale-105' : 'hover:scale-105 active:scale-95'
                     }`}
                     style={{ backgroundColor: pal.hex }}
                     title={pal.name}

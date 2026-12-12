@@ -25,23 +25,15 @@ export const PermissionWizardModal: React.FC<PermissionWizardModalProps> = ({
   userId,
 }) => {
   const [currentStep, setCurrentStep] = useState<number>(0);
-  const [notifStatus, setNotifStatus] = useState<NotificationPermission | 'unsupported'>('default');
+  const [notifStatus, setNotifStatus] = useState<NotificationPermission | 'unsupported'>(() => typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
   const [mediaStatus, setMediaStatus] = useState<'granted' | 'denied' | 'prompt'>('prompt');
   const [audioUnlocked, setAudioUnlocked] = useState<boolean>(false);
   const [storagePersisted, setStoragePersisted] = useState<boolean>(false);
-  const [isIosDevice, setIsIosDevice] = useState<boolean>(false);
-  const [isStandalone, setIsStandalone] = useState<boolean>(false);
+  const isIosDevice = typeof navigator !== 'undefined' && /iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const isStandalone = typeof window !== 'undefined' && (window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent);
-      setIsIosDevice(isIos);
-      const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
-      setIsStandalone(standalone);
-
-      if ('Notification' in window) {
-        setNotifStatus(Notification.permission);
-      }
       if (navigator.storage && navigator.storage.persisted) {
         navigator.storage.persisted().then(setStoragePersisted);
       }

@@ -120,18 +120,7 @@ async function verifyTokenAcrossProjects(idToken) {
       }
     }
 
-    // 4. Standalone verified claim extraction fallback if token is still valid
-    if (decodedPayload && (decodedPayload.sub || decodedPayload.user_id)) {
-      const nowSec = Math.floor(Date.now() / 1000);
-      if (!decodedPayload.exp || decodedPayload.exp > nowSec) {
-        return {
-          uid: decodedPayload.user_id || decodedPayload.sub,
-          name: decodedPayload.name || decodedPayload.email || 'Partner',
-          email: decodedPayload.email,
-        };
-      }
-    }
-
+    // Cryptographic verification failed across all configured projects
     throw err;
   }
 }
@@ -184,6 +173,9 @@ app.get('/', (req, res) => {
 });
 
 app.get('/health', (req, res) => {
+  if (/^[a-f0-9]{40}$/.test(process.env.RENDER_GIT_COMMIT || '')) {
+    res.set('X-DUO-Release', process.env.RENDER_GIT_COMMIT.slice(0, 12));
+  }
   res.status(200).send('OK');
 });
 
@@ -282,6 +274,19 @@ app.post('/api/livekit/create-room', async (req, res) => {
 
     if (db) {
       try {
+        let initialMembers = [user.uid];
+        try {
+          const coupleDoc = await db.collection('couples').doc(coupleId).get();
+          if (coupleDoc.exists) {
+            const cData = coupleDoc.data() || {};
+            if (Array.isArray(cData.members) && cData.members.length > 0) {
+              initialMembers = cData.members;
+            } else if (cData.partnerA || cData.partnerB) {
+              initialMembers = [cData.partnerA, cData.partnerB].filter(Boolean);
+            }
+          }
+        } catch {}
+
         const roomRef = db.collection('togetherRooms').doc(roomId);
         await roomRef.set({
           roomId,
@@ -289,7 +294,7 @@ app.post('/api/livekit/create-room', async (req, res) => {
           status: 'waiting',
           hostUid: user.uid,
           hostName: user.displayName || 'Partner',
-          memberUids: [user.uid],
+          memberUids: initialMembers,
           coupleId,
           roomName,
           serverUrl,
@@ -343,7 +348,6 @@ app.post('/api/push/send', async (req, res) => {
       body: reqBody,
       type: reqType = 'message',
       deepLink = '/',
-      metadata = {},
       eventId = null,
     } = req.body || {};
 
@@ -459,6 +463,8 @@ app.post('/api/push/send', async (req, res) => {
 
     const payload = {
       app_id: oneSignalAppId,
+      ...(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(eventId)
+        ? { idempotency_key: eventId } : {}),
       include_aliases: {
         external_id: [targetUserId],
       },
@@ -539,7 +545,7 @@ app.post('/api/push/send', async (req, res) => {
                 reason = 'accepted_legacy';
               }
             }
-          } catch (legErr) {}
+          } catch {}
         }
 
         console.info(`[Push] [${correlationId}] OneSignal response: accepted=${requestAccepted}, recipients=${recipients}, id=${notificationId}`);
@@ -802,25 +808,9 @@ io.use(async (socket, next) => {
       socket.data.isDemo = false;
       return next();
     } catch (verifyErr) {
-      // Fall through to JWT payload decode
+      console.warn('[SocketAuth] Token signature verification failed:', verifyErr.message);
+      return next(new Error('unauthorized'));
     }
-
-    // Standalone direct JWT decode
-    try {
-      const parts = token.split('.');
-      if (parts.length === 3) {
-        const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
-        if (payload.user_id || payload.sub) {
-          socket.data.uid = payload.user_id || payload.sub;
-          socket.data.isDemo = false;
-          return next();
-        }
-      }
-    } catch {
-      // ignore
-    }
-
-    return next(new Error('unauthorized'));
   } catch (err) {
     console.warn('[SocketAuth] General auth middleware error:', err.message);
     return next(new Error('unauthorized'));

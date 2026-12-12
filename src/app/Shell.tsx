@@ -1,6 +1,6 @@
 import React, { lazy, Suspense, useEffect, useRef } from 'react';
 import { useAuthStore } from '../lib/store';
-import { useNotificationStore } from '../lib/notifications';
+import { useNotificationStore, connectNotificationOutbox } from '../lib/notifications';
 import { soundManager } from '../lib/sound';
 import { Header } from './Header';
 
@@ -25,7 +25,6 @@ import { ReminderBanner } from '../features/calendar/ReminderBanner';
 import { TaskReminderBanner } from '../features/tasks/TaskReminderBanner';
 import { ActiveSessionBanner } from '../features/together/ActiveSessionBanner';
 import { GlobalMediaRoomHost } from '../features/together/GlobalMediaRoomHost';
-import { PwaUpdatePrompt } from './PwaUpdatePrompt';
 import { useActiveSession } from '../lib/activitySessions';
 import { useAnyActiveTogetherRoom } from '../lib/togetherRooms';
 import { useMediaRoomStore } from '../lib/mediaRoomStore';
@@ -39,13 +38,27 @@ const NAV_ITEMS = [
   { id: 'settings', label: 'Settings', emoji: '🎛️' },
 ] as const;
 
+// Avoid loading either editor until its first visit. Activity preserves its
+// draft while disconnecting hidden effects such as chat read receipts.
+function DraftTab({ active, children }: React.PropsWithChildren<{ active: boolean }>) {
+  const [visited, setVisited] = React.useState(active);
+  if (active && !visited) setVisited(true);
+  if (!active && !visited) return null;
+  return <React.Activity mode={active ? 'visible' : 'hidden'}>{children}</React.Activity>;
+}
+
 export const Shell: React.FC = () => {
-  const { activeTab, setTab, couple, setTogetherSubTab, currentUser, togetherSubTab } = useAuthStore();
+  const { activeTab, setTab, couple, setTogetherSubTab, currentUser, togetherSubTab, isDemoMode } = useAuthStore();
+  const draftScope = JSON.stringify([isDemoMode, currentUser.id, couple?.id]);
   const activeRoomInfo = useMediaRoomStore((s) => s.activeRoomInfo);
   const activeSession = useActiveSession(couple?.id || null);
   const activeTogetherRoom = useAnyActiveTogetherRoom(couple?.id || null);
   const effectiveSession = activeTogetherRoom || activeSession;
   const { unreadCount, markAllAsRead } = useNotificationStore();
+
+  useEffect(() => {
+    if (!isDemoMode && couple?.id && currentUser.id) return connectNotificationOutbox(couple.id, currentUser.id);
+  }, [isDemoMode, couple?.id, currentUser.id]);
 
   const isTogetherGames = activeTab === 'together' && togetherSubTab === 'games';
 
@@ -63,7 +76,7 @@ export const Shell: React.FC = () => {
     } else {
       prevRoomIdRef.current = null;
     }
-  }, [activeTogetherRoom?.roomId, activeTogetherRoom?.status, activeTogetherRoom?.hostUid, currentUser.id]);
+  }, [activeTogetherRoom, currentUser.id]);
 
   // Handle notification action deep links on initial load (e.g., ?action=chat, ?openReply=true)
   useEffect(() => {
@@ -194,13 +207,14 @@ export const Shell: React.FC = () => {
             return (
               <button
                 key={item.id}
+                aria-current={isActive ? 'page' : undefined}
                 onClick={() => handleTabChange(item.id)}
                 onMouseEnter={() => preloadTab(item.id)}
                 className={`nv ${isActive ? 'on' : ''}`}
                 title={item.label}
               >
                 <div className="relative flex items-center justify-center">
-                  <i>{item.emoji}</i>
+                  <i aria-hidden="true">{item.emoji}</i>
                   {item.id === 'chat' && unreadCount > 0 && (
                     <span className="absolute -top-1.5 -right-2.5 bg-rose-500 text-white text-[10px] font-bold rounded-full min-w-[18px] h-[18px] flex items-center justify-center px-1 shadow-md animate-pulse">
                       {unreadCount > 99 ? '99+' : unreadCount}
@@ -262,8 +276,12 @@ export const Shell: React.FC = () => {
           >
             {activeTab === 'today' && <TaskList />}
             {activeTab === 'calendar' && <CalendarView />}
-            {activeTab === 'chat' && <ChatView />}
-            {activeTab === 'doodle' && <LiveDoodleCanvas />}
+            <DraftTab key={'chat-' + draftScope} active={activeTab === 'chat'}>
+              <ChatView />
+            </DraftTab>
+            <DraftTab key={'doodle-' + draftScope} active={activeTab === 'doodle'}>
+              <LiveDoodleCanvas />
+            </DraftTab>
             {activeTab === 'settings' && <SettingsModal />}
 
             {/* Together Space with PiP keep-alive: remains mounted whenever a call is active so video PiP never disconnects */}
@@ -291,12 +309,13 @@ export const Shell: React.FC = () => {
           return (
             <button
               key={item.id}
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => handleTabChange(item.id)}
               onMouseEnter={() => preloadTab(item.id)}
               className={`nv ${isActive ? 'on' : ''}`}
             >
               <div className="relative flex items-center justify-center">
-                <i>{item.emoji}</i>
+                <i aria-hidden="true">{item.emoji}</i>
                 {item.id === 'chat' && unreadCount > 0 && (
                   <span className="absolute -top-1.5 -right-2 bg-rose-500 text-white text-[9px] font-bold rounded-full min-w-[16px] h-[16px] flex items-center justify-center px-0.5 shadow-md animate-pulse">
                     {unreadCount > 99 ? '99+' : unreadCount}
@@ -315,7 +334,6 @@ export const Shell: React.FC = () => {
       <TaskReminderBanner />
       <NudgeAlarmOverlay />
       <CallOverlay />
-      <PwaUpdatePrompt />
     </div>
   );
 };

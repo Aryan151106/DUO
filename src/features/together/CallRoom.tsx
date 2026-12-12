@@ -1,3 +1,5 @@
+import { useScopeChange } from '../../lib/useScopeChange';
+import { createReaction } from './reaction';
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, CameraOff, Hand, Mic, MicOff, MonitorUp, PhoneOff, Settings2, Sparkles, Users, Video } from 'lucide-react';
 import { useAuthStore, useCallStore } from '../../lib/store';
@@ -35,10 +37,10 @@ export const CallRoom: React.FC<CallRoomProps> = ({ kind, title, subtitle, activ
   const remoteRef = useRef<HTMLVideoElement>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
 
-  useEffect(() => {
+  if (useScopeChange(callState)) {
     if (callState === 'active') setLobby(false);
     if (callState === 'idle' || callState === 'ended') setLobby(true);
-  }, [callState]);
+  }
 
   useEffect(() => {
     if (previewRef.current) previewRef.current.srcObject = previewStream;
@@ -149,7 +151,7 @@ export const CallRoom: React.FC<CallRoomProps> = ({ kind, title, subtitle, activ
   };
 
   const sendReaction = (emoji: string) => {
-    const reaction = { id: `${Date.now()}`, emoji, x: 20 + Math.random() * 60 };
+    const reaction = createReaction(emoji);
     setReactions((items) => [...items, reaction]);
     window.setTimeout(() => setReactions((items) => items.filter((item) => item.id !== reaction.id)), 2600);
     soundEffects.playPop();

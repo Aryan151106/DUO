@@ -37,7 +37,6 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     dx: number;
   } | null>(null);
   const [boardShaking, setBoardShaking] = useState(false);
-  const [boardSpinning, setBoardSpinning] = useState(false);
   const [lastLandedSquare, setLastLandedSquare] = useState<string | null>(null);
   const [kmood, setKmood] = useState<{ w: string; b: string }>({ w: '', b: '' });
   const [moving, setMoving] = useState(false);
@@ -59,9 +58,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
     if (isFinished) {
       if (state.isCheckmate) {
         sfx('win');
-        setBoardSpinning(true);
-        const timer = setTimeout(() => setBoardSpinning(false), 1300);
-        return () => clearTimeout(timer);
+
       } else if (state.isStalemate || state.isDraw) {
         sfx('sad');
       }
@@ -133,7 +130,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
         sfx(capType === 'p' ? 'quack' : capType === 'q' ? 'wah' : 'slide');
       }, 150);
 
-      const dx = Math.random() * 240 - 120;
+      const dx = (to.charCodeAt(0) - 100.5) * 30;
       setGhostPiece({
         type: targetPiece.type,
         isWhite: targetPiece.color === 'w',
@@ -194,13 +191,13 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
             )}
           </div>
         ) : (
-          <div className="inline-flex flex-col items-center gap-1 px-4 sm:px-5 py-2 sm:py-3 bg-[var(--arcade-c)] border-[3px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)]">
+          <div className="inline-flex flex-col items-center gap-1 px-4 sm:px-5 py-2 sm:py-3 bg-[var(--arcade-c)] text-[#2b2140] border-[3px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)]">
             <span className="text-lg sm:text-2xl font-black">
               {state.isCheckmate
                 ? `👑 Checkmate! ${result?.winnerName || 'Winner'} Wins!`
                 : '🤝 Draw! Stalemate!'}
             </span>
-            <span className="text-xs font-semibold opacity-80">
+            <span className="text-xs font-semibold text-[#2b2140]/80">
               {session.mode === 'local' ? 'Local Pass-and-Play' : 'Online Duo Match'}
             </span>
           </div>
@@ -229,7 +226,7 @@ export const ChessBoard: React.FC<ChessBoardProps> = ({
       <div
         className={`relative p-1 sm:p-3 bg-[#2b2140] border-[3px] sm:border-[5px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)] sm:shadow-[8px_8px_0_var(--arcade-ink)] w-full aspect-square max-w-[580px] min-w-0 ${
           boardShaking ? 'arcade-board-shake' : ''
-        } ${boardSpinning ? 'arcade-b360' : ''}`}
+        } ${isFinished && state.isCheckmate ? 'arcade-b360' : ''}`}
       >
         <div className="grid grid-cols-8 grid-rows-8 w-full h-full border-2 border-[var(--arcade-ink)] rounded-lg overflow-hidden relative">
           {rows.map((r) =>

@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import { Sticker } from '../../components/Sticker';
+import React, { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { duoDataStore } from '../../lib/dataStore';
 import type { TaskItem } from '../../lib/dataStore';
@@ -20,7 +21,6 @@ import {
   STANDARD_BUCKET_ORDER,
   type TimeBucketId,
 } from '../../lib/timeBuckets';
-import { checkAndFireDueTaskReminders } from '../../lib/taskReminders';
 import { soundEffects } from '../../lib/sound';
 import { formatFriendlyDate, formatUpcomingDate } from '../../lib/format';
 import { WavyText } from '../../components/WavyHeading';
@@ -147,15 +147,7 @@ export const TaskList: React.FC = () => {
     status: syncStatus,
     partnerActivity,
     clearPartnerActivity,
-    initSubscription,
   } = useTaskStore();
-
-  useEffect(() => {
-    if (!isDemoMode && couple?.id) {
-      const unsub = initSubscription(couple.id, currentUser.id, partnerUser.displayName);
-      return unsub;
-    }
-  }, [isDemoMode, couple?.id, currentUser.id, partnerUser.displayName, initSubscription]);
 
   const { data: demoTasks = [] } = useQuery({
     queryKey: ['tasks', 'couple-duo-main'],
@@ -169,19 +161,6 @@ export const TaskList: React.FC = () => {
     if (isDemoMode) return demoTasks;
     return storeTasks;
   }, [isDemoMode, demoTasks, storeTasks]);
-
-  // Periodic reminder scheduler check
-  useEffect(() => {
-    checkAndFireDueTaskReminders(
-      tasks,
-      currentUser.id,
-      currentUser.timezone,
-      now,
-      currentUser.quietHoursStart,
-      currentUser.quietHoursEnd,
-      partnerUser.displayName
-    );
-  }, [tasks, now, currentUser, partnerUser.displayName]);
 
   // Calendar Events for upcoming moments card
   const { events: firestoreCalendarEvents } = useCalendarEvents(
@@ -202,14 +181,19 @@ export const TaskList: React.FC = () => {
   const currentLocalBucketId = getBucket(now, currentUser.timezone);
 
   // Filter tasks by date & filter tab
-  const dayTasks = useMemo(() => {
+  const dateTasks = useMemo(() => {
     const isViewingToday = selectedDate === todayStr;
 
     return tasks.filter((t) => {
       // If viewing today, also surface unfinished overdue tasks from previous days
       const isForDay = t.task_date === selectedDate;
       const isPastOverdue = isViewingToday && t.task_date < todayStr && t.status !== 'done';
-      if (!isForDay && !isPastOverdue) return false;
+      return isForDay || isPastOverdue;
+    });
+  }, [tasks, selectedDate, todayStr]);
+
+  const dayTasks = useMemo(() => {
+    return dateTasks.filter((t) => {
 
       // Filter tab check
       if (filter === 'mine') {
@@ -223,7 +207,7 @@ export const TaskList: React.FC = () => {
       if (filter === 'done') return t.status === 'done';
       return false;
     });
-  }, [tasks, selectedDate, todayStr, filter, currentUser.id, partnerUser.id]);
+  }, [dateTasks, filter, currentUser.id, partnerUser.id]);
 
   // Group tasks into time buckets using VIEWER'S LOCAL TIME
   const bucketedTasks = useMemo(() => {
@@ -277,8 +261,8 @@ export const TaskList: React.FC = () => {
     return null;
   }, [bucketedTasks, currentLocalBucketId, sectionsToRender]);
 
-  const completedCount = tasks.filter((t) => t.status === 'done').length;
-  const totalCount = tasks.length;
+  const completedCount = dateTasks.filter((t) => t.status === 'done').length;
+  const totalCount = dateTasks.length;
   const progressPct = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
 
   const quickSparks = [
@@ -296,11 +280,11 @@ export const TaskList: React.FC = () => {
     }
   };
 
-  const toggleSection = (id: string) => {
+  const toggleSection = (id: string, collapsed: boolean) => {
     soundEffects.playPop();
     setCollapsedSections((prev) => ({
       ...prev,
-      [id]: !prev[id],
+      [id]: !collapsed,
     }));
   };
 
@@ -337,6 +321,7 @@ export const TaskList: React.FC = () => {
               <div className="flex items-center gap-2.5 flex-wrap">
                 <h1 className="text-[28px] sm:text-[38px] font-display font-normal text-[var(--text)] tracking-wide">
                   <WavyText text="TODAY" isDisplay={true} />
+                  <Sticker />
                 </h1>
                 <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-ui font-bold border-2 border-[var(--border)] ${
                   syncStatus === 'live'
@@ -344,7 +329,7 @@ export const TaskList: React.FC = () => {
                     : 'bg-[var(--surface)] text-[var(--text-muted)] animate-pulse'
                 }`}>
                   <span className={`w-2 h-2 rounded-full ${syncStatus === 'live' ? 'bg-[var(--accent)]' : 'bg-[var(--border)]'}`} />
-                  <span>{syncStatus === 'live' ? 'Live' : 'Syncing'}</span>
+                  <span>{isDemoMode ? 'Demo' : syncStatus === 'live' ? 'Live' : 'Syncing'}</span>
                 </span>
               </div>
               <p className="font-ui font-medium text-xs sm:text-sm text-[var(--text-muted)] mt-0.5">
@@ -361,7 +346,7 @@ export const TaskList: React.FC = () => {
               className="btn a font-ui font-bold text-xs sm:text-sm"
             >
               <GoogleIcon name="add" size={16} />
-              <span>＋ New task</span>
+              <span>New task</span>
             </button>
           </div>
 
@@ -515,7 +500,7 @@ export const TaskList: React.FC = () => {
                 >
                   {/* Collapsible Section Header */}
                   <div
-                    onClick={() => toggleSection(bucketId)}
+                    onClick={() => toggleSection(bucketId, isCollapsed)}
                     className="ph flex items-center justify-between gap-3 p-3 sm:p-4 cursor-pointer select-none"
                   >
                     <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -566,13 +551,14 @@ export const TaskList: React.FC = () => {
                         {doneSectionTasks}/{totalSectionTasks}
                       </b>
 
-                      <div className="p-1 rounded-xl border border-[var(--border)] text-[var(--text-muted)] flex items-center justify-center">
+                      <button type="button" aria-expanded={!isCollapsed} aria-label={def.label}
+                        className="bucket-toggle rounded-xl border border-[var(--border)] text-[var(--text-muted)] flex items-center justify-center">
                         {isCollapsed ? (
                           <GoogleIcon name="expand_more" size={16} />
                         ) : (
                           <GoogleIcon name="expand_less" size={16} />
                         )}
-                      </div>
+                      </button>
                     </div>
                   </div>
 

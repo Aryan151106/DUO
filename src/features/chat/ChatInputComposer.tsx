@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Send,
   Mic,
@@ -12,12 +12,13 @@ import type { ChatMessage } from '../../lib/dataStore';
 
 interface ChatInputComposerProps {
   partnerName: string;
+  isDemo: boolean;
   spaceId: string;
   currentUserId: string;
   replyTarget: ChatMessage | null;
   onClearReply: () => void;
-  onSendMessage: (text: string) => void;
-  onSendAttachments: (attachments: FileAttachment[]) => void;
+  onSendMessage: (text: string) => Promise<boolean>;
+  onSendAttachments: (attachments: FileAttachment[], caption?: string) => Promise<void>;
   onBroadcastTyping: (isTyping: boolean) => void;
   isVoiceUploading: boolean;
   isRecording: boolean;
@@ -29,6 +30,7 @@ interface ChatInputComposerProps {
 }
 
 export const ChatInputComposer: React.FC<ChatInputComposerProps> = React.memo(({
+  isDemo,
   partnerName,
   spaceId,
   currentUserId,
@@ -45,7 +47,9 @@ export const ChatInputComposer: React.FC<ChatInputComposerProps> = React.memo(({
   onStopRecording,
   externalInputRef,
 }) => {
+  const [uploadId] = useState(() => crypto.randomUUID());
   const [inputText, setInputText] = useState('');
+  const [unsent, setUnsent] = useState<string[]>([]);
   const localInputRef = useRef<HTMLTextAreaElement | null>(null);
   const inputRef = externalInputRef || localInputRef;
 
@@ -53,13 +57,13 @@ export const ChatInputComposer: React.FC<ChatInputComposerProps> = React.memo(({
   const typingStopTimer = useRef<number | null>(null);
 
   // Auto-resize textarea height smoothly up to max 112px (4 lines)
-  const adjustHeight = useCallback(() => {
+  const adjustHeight = () => {
     const el = inputRef.current;
     if (el) {
       el.style.height = 'auto';
       el.style.height = `${Math.min(el.scrollHeight, 112)}px`;
     }
-  }, [inputRef]);
+  };
 
   // If app is opened via notification "Reply" action button, auto-focus textarea
   useEffect(() => {
@@ -112,7 +116,10 @@ export const ChatInputComposer: React.FC<ChatInputComposerProps> = React.memo(({
     const trimmed = inputText.trim();
     if (!trimmed) return;
 
-    onSendMessage(trimmed);
+    const queueFailedText = () => setUnsent(items => [...items, trimmed]);
+    void onSendMessage(trimmed).then(sent => {
+      if (!sent) queueFailedText();
+    }, queueFailedText);
     setInputText('');
     onBroadcastTyping(false);
 
@@ -129,6 +136,20 @@ export const ChatInputComposer: React.FC<ChatInputComposerProps> = React.memo(({
 
   return (
     <>
+      {unsent.length > 0 && (
+        <div className="flex items-center gap-2 p-2 text-sm font-ui" role="status">
+          <span className="min-w-0 flex-1 truncate">Unsent ({unsent.length}) · {unsent[0]}</span>
+          <button type="button" disabled={!!inputText || isRecording}
+            className="duo-action disabled:opacity-50"
+            onClick={() => {
+              setInputText(unsent[0]);
+              setUnsent(items => items.slice(1));
+              requestAnimationFrame(() => { adjustHeight(); inputRef.current?.focus(); });
+            }}>
+            {inputText ? 'Clear draft to restore' : 'Restore text'}
+          </button>
+        </div>
+      )}
       {/* Active Quoted Reply Bar */}
       {replyTarget && (
         <div className="flex items-center justify-between p-2.5 mb-2 rounded-2xl bg-[var(--surface)] border-2 border-[var(--border)] shadow-xs animate-in slide-in-from-bottom-2">
@@ -196,10 +217,10 @@ export const ChatInputComposer: React.FC<ChatInputComposerProps> = React.memo(({
           >
             {/* Attachment Picker Paperclip Trigger (44px) */}
             <div className="shrink-0 flex items-center justify-center">
-              <AttachmentPicker
+              <AttachmentPicker localOnly={isDemo}
                 spaceId={spaceId}
                 folder="chat"
-                parentId={`chat-msg-${Date.now()}`}
+                parentId={`chat-msg-${uploadId}`}
                 uploadedBy={currentUserId}
                 onAttachmentsReady={onSendAttachments}
               />
@@ -217,19 +238,20 @@ export const ChatInputComposer: React.FC<ChatInputComposerProps> = React.memo(({
 
             {/* Mobile-optimized input: 16px font to prevent iOS/Android zoom, isolated re-renders */}
             <textarea
+              aria-label={`Message ${partnerName}`}
               ref={inputRef as React.RefObject<HTMLTextAreaElement>}
               rows={1}
               value={inputText}
               onChange={handleChange}
               onBlur={handleBlur}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   handleSubmit();
                 }
               }}
-              placeholder={`Message ${partnerName}...`}
-              className="flex-1 bg-transparent px-3 py-2.5 text-[16px] font-body text-[var(--text)] placeholder-[var(--text-muted)]/60 focus:outline-none resize-none max-h-28 overflow-y-auto leading-normal"
+              placeholder="Message"
+              className="min-w-0 flex-1 bg-transparent px-3 py-2.5 text-[16px] font-body text-[var(--text)] placeholder-[var(--text-muted)]/60 focus:outline-none resize-none max-h-28 overflow-y-auto leading-normal"
             />
 
             {/* Send Button */}

@@ -87,7 +87,7 @@ export const CallOverlay: React.FC = () => {
     );
 
     return () => unsubscribe();
-  }, [couple?.id, currentUser?.id, startCall, partnerUser.displayName]);
+  }, [couple?.id, currentUser?.id, startCall, partnerUser.displayName, isDemoMode]);
 
   // Clean up all tracks, streams, audio, and timers if CallOverlay unmounts
   useEffect(() => {

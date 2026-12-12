@@ -24,12 +24,12 @@ const handleWorkerMessage = (event) => {
         if ('clearAppBadge' in self.registration) {
           try {
             await self.registration.clearAppBadge();
-          } catch (e) {}
+          } catch {}
         }
         try {
           const notifs = await self.registration.getNotifications();
           notifs.forEach((n) => n.close());
-        } catch (e) {}
+        } catch {}
       })()
     );
   }

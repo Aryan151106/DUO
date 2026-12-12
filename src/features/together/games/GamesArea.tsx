@@ -9,7 +9,7 @@ import { ConnectFourBoard } from './ConnectFourBoard';
 import { ChessBoard } from './ChessBoard';
 import { DoodleBoard } from './DoodleBoard';
 import { GameStatsModal } from './GameStatsModal';
-import { FLOATING_EMOJIS } from '../../../lib/games/arcadeAssets';
+import { FLOATING_EMOJIS } from '../../../lib/games/arcadeText';
 import { GoogleIcon } from '../../../components/GoogleIcon';
 import { sfx, isArcadeMuted, toggleArcadeMuted } from '../../../lib/games/arcadeAudio';
 import '../../../lib/games/arcadeTheme.css';
@@ -82,6 +82,9 @@ export const GamesArea: React.FC = () => {
   const activeSessionHook = useGameSession(activeGameType, activeGameMode);
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    // Only spawn playful sparks on mouse clicks (avoids mobile touch-scroll DOM churn)
+    if (e.pointerType !== 'mouse') return;
+
     // Check if target is an interactive or canvas/input/modal element
     const target = e.target as HTMLElement | null;
     if (
@@ -139,7 +142,7 @@ export const GamesArea: React.FC = () => {
   };
 
   const handleRequestLeave = () => {
-    if (activeSessionHook.session?.status === 'active' && activeGameMode === 'online') {
+    if (activeSessionHook.session?.status === 'active') {
       setShowLeaveConfirm(true);
     } else {
       handleConfirmLeave();
@@ -266,27 +269,29 @@ export const GamesArea: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap">
+              <div className="flex items-center gap-2 flex-wrap">
                 <button
                   type="button"
                   onClick={handleToggleMute}
-                  className="arcade-btn arcade-btn-secondary py-1 px-2.5 text-xs"
+                  className="arcade-btn arcade-btn-secondary min-h-[38px] sm:min-h-[36px] py-1.5 px-3 text-xs"
                   title={isMuted ? 'Unmute Sound' : 'Mute Sound'}
+                  aria-label={isMuted ? 'Unmute Sound' : 'Mute Sound'}
                 >
                   {isMuted ? '🔇' : '🔊'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setIsStatsOpen(true)}
-                  className="arcade-btn arcade-btn-secondary py-1 px-2.5 text-xs"
+                  className="arcade-btn arcade-btn-secondary min-h-[38px] sm:min-h-[36px] py-1.5 px-3 text-xs"
                   title="View Streaks"
+                  aria-label="View Streaks and Records"
                 >
                   🏆
                 </button>
                 <button
                   type="button"
                   onClick={handleBackToArcade}
-                  className="arcade-btn arcade-btn-secondary py-1 px-3 text-xs"
+                  className="arcade-btn arcade-btn-secondary min-h-[38px] sm:min-h-[36px] py-1.5 px-3 text-xs"
                   title="Return to Arcade hub without leaving or resigning match"
                 >
                   <GoogleIcon name="arrow_back" size={14} />
@@ -295,7 +300,7 @@ export const GamesArea: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleRequestLeave}
-                  className="arcade-btn arcade-btn-pink py-1 px-3 text-xs"
+                  className="arcade-btn arcade-btn-pink min-h-[38px] sm:min-h-[36px] py-1.5 px-3.5 text-xs font-black ml-0.5"
                   title={
                     activeGameMode === 'online' && activeSessionHook.session?.status === 'active'
                       ? 'Resign from match'

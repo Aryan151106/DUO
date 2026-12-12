@@ -47,7 +47,7 @@ interface TaskStoreState {
 
   // Actions
   initSubscription: (coupleId: string, currentUserId: string, partnerName?: string) => Unsubscribe;
-  createTask: (coupleId: string, task: Omit<TaskItem, 'id' | 'created_at' | 'updated_at'>) => Promise<string>;
+  createTask: (coupleId: string, task: Omit<TaskItem, 'id' | 'created_at' | 'updated_at'>, notifyPartner?: boolean) => Promise<string>;
   updateTask: (coupleId: string, taskId: string, updates: Partial<TaskItem>) => Promise<void>;
   deleteTask: (coupleId: string, taskId: string) => Promise<void>;
   clearPartnerActivity: () => void;
@@ -96,7 +96,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => {
         activeUnsubscribe = null;
       }
 
-      set({ status: 'connecting' });
+      set({ status: 'connecting', tasks: [], partnerActivity: null, newPartnerTasksCount: 0 });
       isFirstLoad = true;
 
       const colRef = collection(db, 'couples', coupleId, 'tasks');
@@ -133,8 +133,12 @@ export const useTaskStore = create<TaskStoreState>((set, get) => {
               completed_at: data.completedAt || data.completed_at,
               completed_by: data.completedBy || data.completed_by,
               snoozedUntil: data.snoozedUntil,
+              reminderSnoozes: data.reminderSnoozes,
+              seriesId: data.seriesId,
+              nextOccurrenceId: data.nextOccurrenceId,
+              deleted_at: data.deleted_at || (data.deletedAt ? 'deleted' : null),
               lastNudgedAt: data.lastNudgedAt,
-              updated_at: data.updatedAt ? new Date().toISOString() : new Date().toISOString(),
+              updated_at: data.updatedAt?.toDate?.().toISOString() ?? (typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString()),
             };
 
             if (change.type === 'added') {
@@ -160,7 +164,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => {
                 const prev = updatedTasks[idx];
                 updatedTasks[idx] = taskItem;
 
-                if (!isFirstLoad && taskItem.status === 'done' && prev.status !== 'done') {
+                if (!isFirstLoad && taskItem.completed_by !== currentUserId && taskItem.status === 'done' && prev.status !== 'done') {
                   latestActivity = {
                     id: `act-${Date.now()}`,
                     message: `${partnerName} completed "${taskItem.title}"! 🎉`,
@@ -196,19 +200,9 @@ export const useTaskStore = create<TaskStoreState>((set, get) => {
       return unsubscribe;
     },
 
-    createTask: async (coupleId, taskData) => {
-      const tempId = `temp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-      const optimisticTask: TaskItem = {
-        ...taskData,
-        id: tempId,
-        couple_id: coupleId,
-        updated_at: new Date().toISOString(),
-      };
-
-      // Optimistic insert
-      const previousTasks = get().tasks;
-      set({ tasks: [optimisticTask, ...previousTasks] });
-
+    createTask: async (coupleId, taskData, notifyPartner = true) => {
+      // Firestore emits pending writes and their rollbacks through onSnapshot.
+      // A second optimistic row with a temporary ID would survive acknowledgement.
       try {
         const sanitized = sanitizeFirestoreData({
           title: taskData.title.trim(),
@@ -233,32 +227,28 @@ export const useTaskStore = create<TaskStoreState>((set, get) => {
 
         const docRef = await addDoc(collection(db, 'couples', coupleId, 'tasks'), sanitized);
 
-        // Dispatch pop-up notification for partner
-        useNotificationStore.getState().sendNotification({
-          coupleId,
-          senderId: taskData.created_by,
-          senderName: useAuthStore.getState().currentUser?.displayName || 'Aryan',
-          type: 'task',
-          title: 'New Shared Task 📋',
-          body: taskData.title,
-          deepLink: '/?action=today',
-        });
+        const { currentUser, partnerUser } = useAuthStore.getState();
+        if (notifyPartner && taskData.assigned_to === partnerUser?.id && taskData.created_by === currentUser.id && taskData.assigned_to !== currentUser.id) {
+          void useNotificationStore.getState().sendNotification({
+            coupleId,
+            senderId: currentUser.id,
+            senderName: currentUser.displayName,
+            type: 'task',
+            title: 'New Task for You 📋',
+            body: taskData.title,
+            deepLink: '/?action=today',
+          });
+        }
 
         return docRef.id;
       } catch (err) {
-        console.error('[TasksStore] Failed to create task, rolling back:', err);
-        set({ tasks: previousTasks });
+        console.error('[TasksStore] Failed to create task:', err);
         throw err;
       }
     },
 
     updateTask: async (coupleId, taskId, updates) => {
       const previousTasks = get().tasks;
-      // Optimistic update
-      set({
-        tasks: previousTasks.map((t) => (t.id === taskId ? { ...t, ...updates } : t)),
-      });
-
       try {
         const sanitized = sanitizeFirestoreData({
           ...updates,
@@ -287,15 +277,14 @@ export const useTaskStore = create<TaskStoreState>((set, get) => {
           });
         }
       } catch (err) {
-        console.error('[TasksStore] Failed to update task, rolling back:', err);
-        set({ tasks: previousTasks });
+        console.error('[TasksStore] Failed to update task:', err);
         throw err;
       }
     },
 
     deleteTask: async (coupleId, taskId) => {
       const previousTasks = get().tasks;
-      set({ tasks: previousTasks.filter((t) => t.id !== taskId) });
+
 
       try {
         await deleteDoc(doc(db, 'couples', coupleId, 'tasks', taskId));
@@ -314,8 +303,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => {
           });
         }
       } catch (err) {
-        console.error('[TasksStore] Failed to delete task, rolling back:', err);
-        set({ tasks: previousTasks });
+        console.error('[TasksStore] Failed to delete task:', err);
         throw err;
       }
     },

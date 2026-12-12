@@ -1,3 +1,4 @@
+import { useMinuteNow } from '../../lib/useNow';
 import React, { useState, useEffect } from 'react';
 import { duoDataStore } from '../../lib/dataStore';
 import type { TaskItem } from '../../lib/dataStore';
@@ -99,10 +100,12 @@ export const TaskCard: React.FC<TaskCardProps> = ({
 
   // Reminder status on creator's card
   const latestReminder = task.reminders && task.reminders.length > 0 ? task.reminders[0] : null;
+  const minute = useMinuteNow();
+  const snoozed = Object.values(task.reminderSnoozes?.[currentUser.id] ?? {}).some(until => Date.parse(until) > minute.getTime());
   const reminderStatus = latestReminder
     ? isDone
       ? 'Done'
-      : task.snoozedUntil
+      : snoozed
       ? 'Snoozed'
       : latestReminder.sent
       ? 'Sent'
@@ -115,32 +118,6 @@ export const TaskCard: React.FC<TaskCardProps> = ({
     else if (task.status === 'doing') newStatus = 'done';
     else if (task.status === 'done') newStatus = 'todo';
 
-    if (newStatus === 'done') {
-      soundManager.playGentleChime();
-      confetti({
-        particleCount: 50,
-        spread: 60,
-        origin: { y: 0.7 },
-        colors: ['#FF6B6B', '#7C6CF2', '#FFD166'],
-      });
-
-      // Award points
-      const scores = duoDataStore.getScores();
-      scores.push({
-        id: `sc-${Date.now()}`,
-        couple_id: couple?.id || 'couple-duo-main',
-        user_id: currentUser.id,
-        task_id: task.id,
-        kind: 'done',
-        points: 10,
-        day: new Date().toISOString().split('T')[0],
-        created_at: new Date().toISOString(),
-      });
-      duoDataStore.saveScores(scores);
-    } else {
-      soundManager.playPing();
-    }
-
     const isDemo = useAuthStore.getState().isDemoMode;
 
     if (!isDemo && couple?.id) {
@@ -152,6 +129,8 @@ export const TaskCard: React.FC<TaskCardProps> = ({
         });
       } catch (err) {
         console.error('Failed to update Firestore task via useTaskStore:', err);
+        window.alert('Could not save the task change. Please try again.');
+        return;
       }
     } else {
       const tasks = duoDataStore.getTasks();
@@ -177,7 +156,33 @@ export const TaskCard: React.FC<TaskCardProps> = ({
       );
     }
 
-    if (task.assigned_to === partnerUser.id) {
+    if (newStatus === 'done') {
+      soundManager.playGentleChime();
+      confetti({
+        particleCount: 50,
+        spread: 60,
+        origin: { y: 0.7 },
+        colors: ['#FF6B6B', '#7C6CF2', '#FFD166'],
+      });
+
+      // Award points
+      const scores = duoDataStore.getScores();
+      if (!scores.some((score) => score.task_id === task.id && score.user_id === currentUser.id && score.kind === 'done')) scores.push({
+        id: `sc-${Date.now()}`,
+        couple_id: couple?.id || 'couple-duo-main',
+        user_id: currentUser.id,
+        task_id: task.id,
+        kind: 'done',
+        points: 10,
+        day: new Date().toISOString().split('T')[0],
+        created_at: new Date().toISOString(),
+      });
+      duoDataStore.saveScores(scores);
+    } else {
+      soundManager.playPing();
+    }
+
+    if (isDemo && task.assigned_to === partnerUser.id) {
       const actionText = newStatus === 'done' ? 'completed your task! 🎉' : `marked your task as ${newStatus}`;
       useNotificationStore.getState().sendNotification({
         coupleId: couple?.id || 'couple-duo-main',
@@ -251,6 +256,8 @@ export const TaskCard: React.FC<TaskCardProps> = ({
         await useTaskStore.getState().deleteTask(couple.id, task.id);
       } catch (err) {
         console.error('Failed to delete Firestore task via useTaskStore:', err);
+        window.alert('Could not save the task change. Please try again.');
+        return;
       }
     } else {
       const tasks = duoDataStore.getTasks();
@@ -260,7 +267,7 @@ export const TaskCard: React.FC<TaskCardProps> = ({
       broadcastEvent('TASK_MUTATION', { action: 'delete', task }, currentUser.id, couple?.id || '');
     }
 
-    if (task.assigned_to === partnerUser.id) {
+    if (isDemo && task.assigned_to === partnerUser.id) {
       useNotificationStore.getState().sendNotification({
         coupleId: couple?.id || 'couple-duo-main',
         senderId: currentUser.id,

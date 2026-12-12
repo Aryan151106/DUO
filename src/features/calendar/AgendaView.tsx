@@ -1,3 +1,4 @@
+import { useMinuteNow } from '../../lib/useNow';
 import React from 'react';
 import { format, parseISO, addDays } from 'date-fns';
 import type { ExpandedCalendarEvent } from '../../lib/calendar';
@@ -19,7 +20,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
 }) => {
   const { currentUser, timeFormat } = useAuthStore();
 
-  const now = new Date();
+  const now = useMinuteNow();
   const tomorrowStr = format(addDays(now, 1), 'yyyy-MM-dd');
   const todayStr = format(now, 'yyyy-MM-dd');
 

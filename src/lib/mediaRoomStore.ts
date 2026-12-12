@@ -91,7 +91,8 @@ interface MediaRoomState {
 
   // Actions
   joinRoom: (info: ActiveRoomInfo, options?: { enableCam?: boolean }) => Promise<void>;
-  leaveRoom: (explicit?: boolean) => Promise<void>;
+  leaveRoom: (explicit?: boolean, roomIdentifier?: string) => Promise<void>;
+  markExplicitlyLeft: (roomId: string) => void;
   toggleMic: () => Promise<void>;
   toggleCam: () => Promise<void>;
   startScreenShare: (
@@ -191,9 +192,6 @@ export const useMediaRoomStore = create<MediaRoomState>((set, get) => ({
     if (state.room && state.activeRoomInfo?.roomId !== info.roomId) {
       await state.leaveRoom(false);
     }
-
-    // Clear explicitly-left flag for this room if user initiated join
-    get().clearExplicitlyLeft(info.roomId);
 
     set({
       activeRoomInfo: info,
@@ -430,14 +428,21 @@ export const useMediaRoomStore = create<MediaRoomState>((set, get) => ({
     }
   },
 
-  leaveRoom: async (explicit = true) => {
+  leaveRoom: async (explicit = true, roomIdentifier?: string) => {
     const { room, activeRoomInfo, pipWindow, stopScreenShare } = get();
 
     // If explicit leave, register in explicitlyLeftRoomIds so auto-join does not re-trigger
-    if (explicit && activeRoomInfo?.roomId) {
-      set((s) => ({
-        explicitlyLeftRoomIds: [...s.explicitlyLeftRoomIds, activeRoomInfo.roomId],
-      }));
+    if (explicit) {
+      const idsToAdd: string[] = [];
+      if (activeRoomInfo?.roomId) idsToAdd.push(activeRoomInfo.roomId);
+      if (activeRoomInfo?.roomName) idsToAdd.push(activeRoomInfo.roomName);
+      if (roomIdentifier) idsToAdd.push(roomIdentifier);
+
+      if (idsToAdd.length > 0) {
+        set((s) => ({
+          explicitlyLeftRoomIds: Array.from(new Set([...s.explicitlyLeftRoomIds, ...idsToAdd])),
+        }));
+      }
     }
 
     // Stop active screen share if present
@@ -841,6 +846,15 @@ export const useMediaRoomStore = create<MediaRoomState>((set, get) => ({
   clearExplicitlyLeft: (roomId: string) => {
     set((s) => ({
       explicitlyLeftRoomIds: s.explicitlyLeftRoomIds.filter((id) => id !== roomId),
+    }));
+  },
+
+  markExplicitlyLeft: (roomId: string) => {
+    if (!roomId) return;
+    set((s) => ({
+      explicitlyLeftRoomIds: s.explicitlyLeftRoomIds.includes(roomId)
+        ? s.explicitlyLeftRoomIds
+        : [...s.explicitlyLeftRoomIds, roomId],
     }));
   },
 

@@ -249,7 +249,7 @@ export const DoodleBoard: React.FC<DoodleBoardProps> = ({
             )}
           </div>
         ) : (
-          <div className="inline-flex flex-col items-center gap-1 px-4 sm:px-5 py-2 sm:py-3 bg-[var(--arcade-c)] border-[3px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)]">
+          <div className="inline-flex flex-col items-center gap-1 px-4 sm:px-5 py-2 sm:py-3 bg-[var(--arcade-c)] text-[#2b2140] border-[3px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)]">
             <span className="text-lg sm:text-2xl font-black">
               🎉 Round Guessed! Word was {secretWord?.toUpperCase() || state.secretWordMasked}!
             </span>

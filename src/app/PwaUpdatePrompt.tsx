@@ -3,10 +3,20 @@ import { useRegisterSW } from 'virtual:pwa-register/react';
 import { RefreshCw, X } from 'lucide-react';
 import { useCallStore } from '../lib/store';
 
-export const PwaUpdatePrompt: React.FC = () => {
+interface PwaUpdatePromptProps {
+  /**
+   * When true (e.g. on Login or Pair screen before entering the main shell),
+   * automatically activate waiting service worker updates so stuck users
+   * immediately receive the latest fixed bundle.
+   */
+  autoUpdate?: boolean;
+}
+
+export const PwaUpdatePrompt: React.FC<PwaUpdatePromptProps> = ({ autoUpdate = false }) => {
   const [dismissed, setDismissed] = useState(false);
   const callState = useCallStore((s) => s.callState);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const autoAppliedRef = useRef(false);
 
   const {
     needRefresh: [needRefresh, setNeedRefresh],
@@ -14,8 +24,9 @@ export const PwaUpdatePrompt: React.FC = () => {
   } = useRegisterSW({
     onRegistered(registration) {
       console.log('[PWA] Service worker registered successfully');
-      // Periodically check for updates without auto-reloading
       if (registration) {
+        // Check for waiting/new updates immediately on mount, then hourly
+        registration.update().catch(() => {});
         if (intervalRef.current) {
           clearInterval(intervalRef.current);
         }
@@ -28,6 +39,15 @@ export const PwaUpdatePrompt: React.FC = () => {
       console.warn('[PWA] Service worker registration notice:', error);
     },
   });
+
+  useEffect(() => {
+    if (autoUpdate && needRefresh && callState === 'idle' && !autoAppliedRef.current) {
+      autoAppliedRef.current = true;
+      updateServiceWorker(true).catch(() => {
+        window.location.reload();
+      });
+    }
+  }, [autoUpdate, needRefresh, callState, updateServiceWorker]);
 
   useEffect(() => {
     return () => {

@@ -138,7 +138,7 @@ export function getBucket(
 
     const totalMinutes = hour * 60 + minute;
     return getBucketFromMinutes(totalMinutes);
-  } catch (err) {
+  } catch {
     // Fallback to local getHours / getMinutes
     const totalMinutes = date.getHours() * 60 + date.getMinutes();
     return getBucketFromMinutes(totalMinutes);

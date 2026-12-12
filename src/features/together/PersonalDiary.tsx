@@ -1,3 +1,5 @@
+import { useMinuteNow } from '../../lib/useNow';
+import { useScopeChange } from '../../lib/useScopeChange';
 import React, { useState, useMemo } from 'react';
 import {
   Lock,
@@ -69,11 +71,11 @@ export const PersonalDiary: React.FC = () => {
   );
 
   // Re-sync local demo entries when user switches profile (Alex <-> Sam)
-  React.useEffect(() => {
+  if (useScopeChange(JSON.stringify([currentUser.id, isDemoMode]))) {
     if (isDemoMode) {
       setLocalDemoEntries(duoDataStore.getDiaryEntries(currentUser.id));
     }
-  }, [currentUser.id, isDemoMode]);
+  }
 
   const entries: DiaryEntry[] = isDemoMode ? localDemoEntries : firestoreEntries;
 
@@ -87,7 +89,7 @@ export const PersonalDiary: React.FC = () => {
   const [readingEntry, setReadingEntry] = useState<DiaryEntry | null>(null);
 
   // Form inputs
-  const todayStr = format(new Date(), 'yyyy-MM-dd');
+  const todayStr = format(useMinuteNow(), 'yyyy-MM-dd');
   const [entryDate, setEntryDate] = useState(todayStr);
   const [entryTitle, setEntryTitle] = useState('');
   const [entryContent, setEntryContent] = useState('');

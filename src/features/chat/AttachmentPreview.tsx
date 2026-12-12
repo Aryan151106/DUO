@@ -1,3 +1,4 @@
+import { DocumentViewer } from './DocumentViewer';
 import React, { useState } from 'react';
 import {
   Download,
@@ -23,6 +24,7 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
   compactTaskChip = false,
   variant = 'bubble',
 }) => {
+  const [documentFile, setDocumentFile] = useState<FileAttachment | null>(null);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
@@ -105,7 +107,7 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
   const isGallery = variant === 'gallery';
 
   return (
-    <div className={`space-y-4 ${isGallery ? 'w-full' : 'mt-1 max-w-md space-y-2'}`}>
+    <div className={`min-w-0 w-full space-y-2 ${isGallery ? 'w-full' : 'chat-files'}`}>
       {/* 1. Images Grid */}
       {images.length > 0 && (
         <div
@@ -114,10 +116,10 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
               ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 w-full'
               : `grid gap-1.5 rounded-2xl ${
                   images.length === 1
-                    ? 'grid-cols-1 max-w-[280px]'
+                    ? 'grid-cols-1'
                     : images.length === 2
-                    ? 'grid-cols-2 max-w-[340px]'
-                    : 'grid-cols-2 max-w-[340px]'
+                    ? 'grid-cols-2'
+                    : 'grid-cols-2'
                 }`
           }`}
         >
@@ -127,40 +129,35 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
             const isFailed = failedImages[img.id];
 
             return (
-              <div
+              <button
+                type="button"
                 key={img.id}
                 onClick={() => {
-                  if (isFailed) return;
+                  if (isFailed) {
+                    setFailedImages(prev => ({ ...prev, [img.id]: false }));
+                    return;
+                  }
                   openViewerForAttachment(img.id);
                 }}
-                className="relative aspect-square overflow-hidden bg-[var(--surface-2)] cursor-pointer group rounded-2xl border-2 border-[var(--border)] shadow-xs hover:border-[var(--partner-a)] transition-all min-h-[44px]"
+                aria-label={isFailed ? `Retry ${img.fileName}` : `View photo attachment ${img.fileName}`}
+                data-single={!isGallery && images.length === 1} className="w-full text-left p-0 relative aspect-square overflow-hidden bg-[var(--surface-2)] cursor-pointer group rounded-2xl border-2 border-[var(--border)] shadow-xs hover:border-[var(--partner-a)] transition-all min-h-[44px] focus:outline-hidden focus:ring-2 focus:ring-[var(--partner-a)]"
               >
                 {isFailed ? (
                   <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center bg-[var(--surface-2)]">
                     <span className="text-base select-none">📷</span>
                     <span className="font-ui text-[10px] text-[var(--text-muted)] mt-1 font-semibold">Failed to load</span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setFailedImages((prev) => {
-                          const next = { ...prev };
-                          delete next[img.id];
-                          return next;
-                        });
-                      }}
-                      className="mt-1 px-2 py-0.5 rounded-lg bg-[var(--surface)] text-[10px] font-ui font-bold border border-[var(--border)] hover:bg-[var(--accent)] cursor-pointer min-h-[30px]"
-                    >
-                      Retry
-                    </button>
+                    <span className="text-xs font-semibold underline">Retry</span>
                   </div>
                 ) : (
                   <img
-                    src={img.thumbnailUrl || img.url}
+                    src={!isGallery && images.length === 1 ? img.url : img.thumbnailUrl || img.url}
                     alt={img.fileName}
                     className="w-full h-full object-cover transition-transform group-hover:scale-105"
                     loading="lazy"
-                    onError={() => setFailedImages((prev) => ({ ...prev, [img.id]: true }))}
+                    onError={event => {
+                      if (event.currentTarget.getAttribute('src') !== img.url) event.currentTarget.src = img.url;
+                      else setFailedImages(prev => ({ ...prev, [img.id]: true }));
+                    }}
                   />
                 )}
 
@@ -169,7 +166,7 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
                     +{extraCount}
                   </div>
                 )}
-              </div>
+              </button>
             );
           })}
         </div>
@@ -179,11 +176,13 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
       {videos.length > 0 && (
         <div className={isGallery ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 w-full' : 'space-y-2'}>
           {videos.map((vid) => (
-            <div
+            <button
+              type="button"
               key={vid.id}
               onClick={() => openViewerForAttachment(vid.id)}
-              className={`relative rounded-2xl overflow-hidden bg-black border-2 border-[var(--border)] shadow-xs cursor-pointer group transition-transform hover:scale-[1.01] ${
-                isGallery ? 'w-full aspect-video' : 'w-full max-w-[320px] aspect-video'
+              aria-label={`Play video attachment ${vid.fileName}`}
+              className={`w-full text-left p-0 relative rounded-2xl overflow-hidden bg-black border-2 border-[var(--border)] shadow-xs cursor-pointer group transition-transform hover:scale-[1.01] focus:outline-hidden focus:ring-2 focus:ring-[var(--partner-a)] ${
+                isGallery ? 'w-full aspect-video' : 'w-full aspect-video'
               }`}
             >
               {vid.thumbnailUrl ? (
@@ -199,7 +198,7 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
 
               {/* Big Play Button Badge */}
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                <div className="w-12 h-12 rounded-2xl bg-[var(--accent)] text-[var(--text)] border-2 border-[var(--border)] flex items-center justify-center shadow-[0_3px_0_var(--shadow-color)] group-hover:scale-110 transition-transform">
+                <div className="w-12 h-12 rounded-2xl bg-[var(--accent)] text-stone-950 border-2 border-[var(--border)] flex items-center justify-center shadow-[0_3px_0_var(--shadow-color)] group-hover:scale-110 transition-transform">
                   <Play className="w-5 h-5 fill-current ml-0.5" />
                 </div>
               </div>
@@ -212,7 +211,7 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
               <div className="absolute top-2 right-2 px-2 py-0.5 rounded-lg bg-black/60 text-white/90 text-[10px] font-ui font-bold">
                 Tap to play
               </div>
-            </div>
+            </button>
           ))}
         </div>
       )}
@@ -223,22 +222,21 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
           {docs.map((doc) => (
             <div
               key={doc.id}
-              className={`flex items-center justify-between gap-3 p-3 rounded-2xl bg-[var(--surface-2)] hover:bg-[var(--surface-2)]/80 text-[var(--text)] border-2 border-[var(--border)] shadow-xs transition-colors ${
+              className={`flex items-center chat-document min-w-0 justify-between gap-2 p-2 rounded-2xl bg-[var(--surface-2)] hover:bg-[var(--surface-2)]/80 text-[var(--text)] border-2 border-[var(--border)] shadow-xs transition-colors ${
                 isGallery ? 'w-full' : 'max-w-sm'
               }`}
             >
-              <div className="flex items-center gap-2.5 min-w-0">
+              <button type="button" onClick={() => setDocumentFile(doc)} className="flex items-center gap-2.5 min-w-0 text-left">
                 <div className="w-10 h-10 min-w-[40px] rounded-xl bg-[var(--accent)]/30 text-[var(--text)] border border-[var(--border)] flex items-center justify-center shrink-0">
                   <FileText className="w-4 h-4 stroke-[2.2]" />
                 </div>
-                <div className="min-w-0">
-                  <h5 className="font-ui font-semibold text-xs truncate">{doc.fileName}</h5>
+                <div className="min-w-0" title={doc.fileName}>
+                  <h5 className="font-ui font-semibold text-xs line-clamp-2 [overflow-wrap:anywhere]">{doc.fileName}</h5>
                   <span className="font-numeric text-[10px] text-[var(--text-muted)]">
                     {formatFileSize(doc.size)}
                   </span>
                 </div>
-              </div>
-
+              </button>
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
@@ -249,23 +247,20 @@ export const AttachmentPreview: React.FC<AttachmentPreviewProps> = ({
                 >
                   <Download className="w-4 h-4" />
                 </button>
-                <a
-                  href={doc.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                <button type="button" onClick={() => setDocumentFile(doc)}
                   title="Open file"
                   aria-label={`Open ${doc.fileName}`}
                   className="p-2 min-w-[40px] min-h-[40px] rounded-xl hover:bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] cursor-pointer inline-flex items-center justify-center transition-colors"
                 >
                   <ExternalLink className="w-4 h-4" />
-                </a>
+                </button>
               </div>
             </div>
           ))}
         </div>
       )}
 
-      {/* Shared Responsive Media Viewer Modal */}
+      {documentFile && <DocumentViewer file={documentFile} onClose={() => setDocumentFile(null)} />}
       <MediaViewerModal
         isOpen={viewerIndex !== null}
         onClose={() => setViewerIndex(null)}

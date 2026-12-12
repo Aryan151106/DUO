@@ -71,6 +71,11 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
   });
   const [retryNonce, setRetryNonce] = useState(0);
 
+  const leaveFromSocket = React.useEffectEvent(() => onLeave?.());
+  useEffect(() => {
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = remoteStream;
+  }, [remoteStream]);
+
   // Initialize WebRTC PeerConnection helper
   const createPeerConnection = useCallback((targetSocketId: string) => {
     const pc = new RTCPeerConnection({
@@ -91,9 +96,6 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
       const stream = event.streams[0];
       if (stream) {
         setRemoteStream(stream);
-        if (remoteVideoRef.current) {
-          remoteVideoRef.current.srcObject = stream;
-        }
       }
     };
 
@@ -112,9 +114,16 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
   // Main lifecycle
   useEffect(() => {
     let isMounted = true;
-    const serverUrl = getSocketServerUrl();
-    setActiveServerUrl(serverUrl);
-    setConnectError(null);
+    const serverUrl = activeServerUrl;
+    const peers = peerConnectionsRef.current;
+
+    const pending = new Map<string, RTCIceCandidateInit[]>();
+    async function applyDescription(id: string, pc: RTCPeerConnection, sdp: RTCSessionDescriptionInit) {
+      await pc.setRemoteDescription(sdp);
+      const queued = pending.get(id) ?? [];
+      pending.delete(id);
+      for (const ice of queued) await pc.addIceCandidate(ice).catch(console.warn);
+    }
 
     async function init() {
       try {
@@ -143,6 +152,7 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
 
         // 2. Connect to Socket.IO server
         const token = (await auth.currentUser?.getIdToken()) || `demo-token-${userId}`;
+        if (!isMounted) return;
         const socket = io(serverUrl, {
           transports: ['websocket', 'polling'],
           auth: { token },
@@ -164,8 +174,8 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
           socket.emit('join-room', {
             roomId,
             user: { id: userId, name: userName, isHost },
-            audioEnabled: true,
-            videoEnabled: true,
+            audioEnabled: stream.getAudioTracks()[0]?.enabled ?? false,
+            videoEnabled: stream.getVideoTracks()[0]?.enabled ?? false,
           });
         });
 
@@ -239,7 +249,7 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
             pc = newPc;
           }
 
-          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          await applyDescription(callerSocketId, pc, sdp);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
 
@@ -255,13 +265,20 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
           console.log('[SocketWebRTC] Received answer from:', responderSocketId);
           const pc = peerConnectionsRef.current.get(responderSocketId);
           if (pc) {
-            await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+            await applyDescription(responderSocketId, pc, sdp);
           }
         });
 
         // Event from socket.js: ice-candidate
         socket.on('ice-candidate', async ({ senderSocketId, candidate }: any) => {
           const pc = peerConnectionsRef.current.get(senderSocketId);
+          if (!candidate) return;
+          if (!pc?.remoteDescription) {
+            const queue = pending.get(senderSocketId) ?? [];
+            if (queue.length < 128) queue.push(candidate);
+            pending.set(senderSocketId, queue);
+            return;
+          }
           if (pc && candidate) {
             try {
               await pc.addIceCandidate(new RTCIceCandidate(candidate));
@@ -281,9 +298,19 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
           setRemoteUser((prev) => (prev ? { ...prev, videoEnabled } : null));
         });
 
-        // Event from socket.js: user-left
-        socket.on('user-left', ({ socketId }: any) => {
-          console.log('[SocketWebRTC] User left:', socketId);
+        socket.on('disconnect', () => {
+          if (!isMounted) return;
+          peers.forEach(pc => pc.close());
+          peers.clear();
+          pending.clear();
+          setRemoteStream(null);
+          setRemoteUser(null);
+          setIsConnected(false);
+          setStatusMessage('Reconnecting…');
+        });
+
+        socket.on('room:participant-left', ({ socketId }: any) => {
+          pending.delete(socketId);
           const pc = peerConnectionsRef.current.get(socketId);
           if (pc) {
             pc.close();
@@ -297,7 +324,7 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
         // Event from socket.js: meeting-ended
         socket.on('meeting-ended', ({ message }: any) => {
           alert(message || 'The meeting has been ended.');
-          onLeave?.();
+          leaveFromSocket();
         });
       } catch (err) {
         console.error('[SocketWebRTC] Initialization error:', err);
@@ -314,8 +341,8 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
       screenStreamRef.current?.getTracks().forEach((t) => t.stop());
 
       // Cleanup peer connections
-      peerConnectionsRef.current.forEach((pc) => pc.close());
-      peerConnectionsRef.current.clear();
+      peers.forEach((pc) => pc.close());
+      peers.clear();
 
       // Disconnect socket
       if (socketRef.current) {
@@ -323,7 +350,7 @@ export const SocketVideoRoom: React.FC<SocketVideoRoomProps> = ({
         socketRef.current = null;
       }
     };
-  }, [roomId, userId, userName, isHost, createPeerConnection, onLeave, retryNonce]);
+  }, [roomId, userId, userName, isHost, createPeerConnection, retryNonce, activeServerUrl]);
 
   // Audio Toggle
   const toggleMic = () => {

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useAuthStore } from '../../lib/store';
-import { createCoupleWithCode, joinCoupleWithCode, onCoupleChange } from '../../lib/firestore';
+import { createCoupleWithCode, joinCoupleWithCode, onCoupleChange, recoverAndRelinkCouple } from '../../lib/firestore';
 import { soundEffects } from '../../lib/sound';
 import { signOut } from '../../lib/firebase';
 import confetti from 'canvas-confetti';
@@ -21,7 +21,10 @@ interface PairScreenProps {
   initialCode?: string | null;
   existingCoupleId?: string | null;
   onCodeCreated?: (coupleId: string, inviteCode: string) => void;
-  onPaired?: (coupleId?: string) => void;
+  onPaired?: (
+    coupleId?: string,
+    pairedData?: { inviteCode: string; locked: boolean; members?: string[] }
+  ) => void;
   onSignOut?: () => void;
 }
 
@@ -42,24 +45,93 @@ export const PairScreen: React.FC<PairScreenProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [partnerJoined, setPartnerJoined] = useState(false);
+  const [checkingExisting, setCheckingExisting] = useState(false);
 
   const userName = propUserName || currentUser?.displayName || 'Partner';
+  const effectiveUid = userId || currentUser?.id || '';
+
+  const recoveredPair = React.useEffectEvent((existing: NonNullable<Awaited<ReturnType<typeof recoverAndRelinkCouple>>>) => {
+    if (existing.locked) {
+      onPaired?.(existing.id, { inviteCode: existing.inviteCode, locked: true, members: existing.members });
+    } else if (existing.inviteCode && !createdCode) {
+      setCreatedCode(existing.inviteCode);
+      onCodeCreated?.(existing.id, existing.inviteCode);
+    }
+  });
+
+  // Auto-recover if the signed-in user already belongs to a paired space
+  useEffect(() => {
+    if (!effectiveUid) return;
+    let active = true;
+    recoverAndRelinkCouple(effectiveUid)
+      .then((existing) => {
+        if (!active || !existing) return;
+        recoveredPair(existing);
+      })
+      .catch((err) => {
+        console.warn('[PairScreen] Existing couple check notice:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [effectiveUid]);
+
+  const handleCheckExistingSpace = async () => {
+    if (!effectiveUid || checkingExisting) return;
+    try {
+      setCheckingExisting(true);
+      setError(null);
+      soundEffects.playPop();
+      const existing = await recoverAndRelinkCouple(effectiveUid);
+      if (existing && existing.locked) {
+        setPartnerJoined(true);
+        soundEffects.playSuccess();
+        onPaired?.(existing.id, {
+          inviteCode: existing.inviteCode,
+          locked: true,
+          members: existing.members,
+        });
+      } else if (existing && existing.inviteCode) {
+        setCreatedCode(existing.inviteCode);
+        onCodeCreated?.(existing.id, existing.inviteCode);
+      } else {
+        setError('No paired space found yet for this account. Enter your partner’s 6-digit invite code.');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Could not reach server to verify pairing. Please check your connection.');
+    } finally {
+      setCheckingExisting(false);
+    }
+  };
 
   // Listen for partner joining if we created a space
   useEffect(() => {
     const activeCoupleId = couple?.id || existingCoupleId;
     if (!activeCoupleId) return;
+    let notified = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     const unsub = onCoupleChange(activeCoupleId, (data: any) => {
       if (data && (data.partner2Id || (data.members && data.members.length >= 2))) {
         setPartnerJoined(true);
-        soundEffects.playSuccess();
-        confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
-        setTimeout(() => {
-          onPaired?.(activeCoupleId);
-        }, 1800);
+        if (!notified) {
+          notified = true;
+          soundEffects.playSuccess();
+          confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
+          timer = setTimeout(() => {
+            onPaired?.(activeCoupleId, {
+              inviteCode: data.inviteCode || '',
+              locked: Boolean(data.locked || (data.members && data.members.length >= 2)),
+              members: data.members || [],
+            });
+          }, 1800);
+        }
       }
     });
-    return () => unsub();
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
   }, [couple?.id, existingCoupleId, onPaired]);
 
   const handleCreateSpace = async () => {
@@ -99,7 +171,11 @@ export const PairScreen: React.FC<PairScreenProps> = ({
       confetti({ particleCount: 100, spread: 80, origin: { y: 0.6 } });
 
       setTimeout(() => {
-        onPaired?.(pairedCouple.id);
+        onPaired?.(pairedCouple.id, {
+          inviteCode: pairedCouple.inviteCode,
+          locked: pairedCouple.locked,
+          members: partnerUid ? [partnerUid] : [],
+        });
       }, 1800);
     } catch (err: any) {
       console.error('Failed to join space:', err);
@@ -296,8 +372,16 @@ export const PairScreen: React.FC<PairScreenProps> = ({
             </>
           )}
 
-          {/* Sign Out option */}
-          <div className="mt-6 pt-4 border-t-2 border-[var(--border)] text-center">
+          {/* Reconnect & Sign Out options */}
+          <div className="mt-6 pt-4 border-t-2 border-[var(--border)] flex flex-col items-center gap-2.5 text-center">
+            <button
+              type="button"
+              disabled={checkingExisting}
+              onClick={handleCheckExistingSpace}
+              className="inline-flex items-center gap-1.5 font-ui text-xs font-semibold text-[var(--partner-a)] hover:underline transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <span>{checkingExisting ? 'Checking your space...' : 'Already paired? Reconnect Existing Space'}</span>
+            </button>
             <button
               type="button"
               onClick={async () => {

@@ -1,3 +1,4 @@
+import { Sticker } from '../../components/Sticker';
 import React, { useState, Suspense, lazy } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { duoDataStore } from '../../lib/dataStore';
@@ -88,7 +89,7 @@ export const TogetherSpace: React.FC = () => {
         kind: s.kind,
         points: s.points,
         day: s.day,
-        created_at: new Date().toISOString(),
+        created_at: s.createdAt?.toDate?.().toISOString() ?? s.day,
       }));
 
   const handleCreateWish = async (e: React.FormEvent) => {
@@ -244,56 +245,57 @@ export const TogetherSpace: React.FC = () => {
         <div>
           <h1 className="text-[28px] sm:text-[38px] font-display font-normal text-[var(--text)] tracking-wide">
             <WavyText text="TOGETHER" isDisplay={true} />
+            <Sticker />
           </h1>
           <p className="font-ui font-medium text-xs sm:text-sm text-[var(--text-muted)] mt-0.5">tiny rituals, big love ✨</p>
         </div>
       </div>
 
       {/* Sub-Tab Pill Bar - Single Row with Horizontal Scroll */}
-      <div className={`tabs ${togetherSubTab === 'games' ? 'px-2.5 sm:px-0' : ''}`}>
+      <div className={`tabs together-tabs flex items-center gap-2 overflow-x-auto no-scrollbar py-1.5 flex-nowrap w-full ${togetherSubTab === 'games' ? 'px-2.5 sm:px-0' : 'px-1'}`}>
         <button
           type="button"
           onClick={() => setTogetherSubTab('focus')}
-          className={`chip ${togetherSubTab === 'focus' ? 'on' : ''}`}
+          className={`chip shrink-0 ${togetherSubTab === 'focus' ? 'on' : ''}`}
         >
           <GoogleIcon name="schedule" size={14} />
-          <span>Study Space 📚</span>
+          <span>Study Space</span>
         </button>
 
         <button
           type="button"
           onClick={() => setTogetherSubTab('movie')}
-          className={`chip ${togetherSubTab === 'movie' ? 'on' : ''}`}
+          className={`chip shrink-0 ${togetherSubTab === 'movie' ? 'on' : ''}`}
         >
           <GoogleIcon name="movie" size={14} />
-          <span>Movie Night 🎬</span>
+          <span>Movie Night</span>
         </button>
 
         <button
           type="button"
           onClick={() => setTogetherSubTab('wishlist')}
-          className={`chip ${togetherSubTab === 'wishlist' ? 'on' : ''}`}
+          className={`chip shrink-0 ${togetherSubTab === 'wishlist' ? 'on' : ''}`}
         >
           <GoogleIcon name="star" size={14} />
-          <span>Bucket List ⭐</span>
+          <span>Bucket List</span>
         </button>
 
         <button
           type="button"
           onClick={() => setTogetherSubTab('recap' as any)}
-          className={`chip ${togetherSubTab === ('recap' as any) ? 'on' : ''}`}
+          className={`chip shrink-0 ${togetherSubTab === ('recap' as any) ? 'on' : ''}`}
         >
           <GoogleIcon name="emoji_events" size={14} />
-          <span>Recap 🏆</span>
+          <span>Recap</span>
         </button>
 
         <button
           type="button"
           onClick={() => setTogetherSubTab('media')}
-          className={`chip ${togetherSubTab === 'media' ? 'on' : ''}`}
+          className={`chip shrink-0 ${togetherSubTab === 'media' ? 'on' : ''}`}
         >
           <GoogleIcon name="attach_file" size={14} />
-          <span>Shared Media 📎</span>
+          <span>Shared Media</span>
         </button>
 
         <button
@@ -302,10 +304,10 @@ export const TogetherSpace: React.FC = () => {
             soundEffects.playPop();
             setTogetherSubTab('diary');
           }}
-          className={`chip ${togetherSubTab === 'diary' ? 'on' : ''}`}
+          className={`chip shrink-0 ${togetherSubTab === 'diary' ? 'on' : ''}`}
         >
           <GoogleIcon name="menu_book" size={14} />
-          <span>Personal Diary 📖</span>
+          <span>Personal Diary</span>
         </button>
 
         <button
@@ -314,10 +316,10 @@ export const TogetherSpace: React.FC = () => {
             soundEffects.playPop();
             setTogetherSubTab('games');
           }}
-          className={`chip ${togetherSubTab === 'games' ? 'on' : ''}`}
+          className={`chip shrink-0 ${togetherSubTab === 'games' ? 'on' : ''}`}
         >
           <GoogleIcon name="sports_esports" size={14} />
-          <span>Games 🎮</span>
+          <span>Games</span>
         </button>
       </div>
 

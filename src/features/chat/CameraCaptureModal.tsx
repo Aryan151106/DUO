@@ -28,6 +28,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   const [capturedFile, setCapturedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [saveToDevice, setSaveToDevice] = useState<boolean>(true);
+  const [captureError, setCaptureError] = useState<string | null>(null);
 
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -51,6 +52,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
     if (isOpen) {
       setCapturedFile(null);
       setPreviewUrl(null);
+      setCaptureError(null);
       start({ audio: mode === 'video' });
     } else {
       stop();
@@ -59,6 +61,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
         setPreviewUrl(null);
       }
       setCapturedFile(null);
+      setCaptureError(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
@@ -89,11 +92,21 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
 
   const handleTakePhoto = async () => {
     soundEffects.playPop();
-    const file = await capturePhoto(videoRef.current);
-    if (file) {
-      setCapturedFile(file);
-      setPreviewUrl(URL.createObjectURL(file));
-      stop();
+    setCaptureError(null);
+    try {
+      const file = await capturePhoto(videoRef.current);
+      if (file) {
+        setCapturedFile(file);
+        setPreviewUrl(URL.createObjectURL(file));
+        stop();
+      } else {
+        setCaptureError(
+          errorMessage ||
+            'Could not capture photo. Please check camera access and try again.'
+        );
+      }
+    } catch (err: any) {
+      setCaptureError(err?.message || 'Failed to capture photo.');
     }
   };
 
@@ -161,6 +174,20 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
 
         {/* Viewport Area */}
         <div className="relative flex-1 bg-black min-h-[360px] sm:min-h-[420px] flex items-center justify-center overflow-hidden">
+          {captureError && (
+            <div className="absolute top-3 inset-x-3 z-30 flex items-center gap-2 p-2.5 rounded-2xl bg-red-600/90 text-white border border-red-400 text-xs shadow-lg animate-in fade-in duration-150">
+              <AlertCircle className="w-4 h-4 shrink-0 text-white" />
+              <span className="flex-1 font-ui leading-tight">{captureError}</span>
+              <button
+                type="button"
+                onClick={() => setCaptureError(null)}
+                className="p-1 rounded-full hover:bg-white/20 cursor-pointer"
+                aria-label="Dismiss error"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
           {capturedFile && previewUrl ? (
             /* Still / Video Preview */
             mode === 'photo' ? (

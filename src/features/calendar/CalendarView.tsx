@@ -1,3 +1,5 @@
+import { X as DismissIcon } from 'lucide-react';
+import { Sticker } from '../../components/Sticker';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   format,
@@ -52,6 +54,10 @@ export type CalendarViewType = 'month' | 'week' | 'day' | 'agenda';
 export const CalendarView: React.FC = () => {
   const now = useMinuteNow();
   const { currentUser, partnerUser, couple, isDemoMode, firstDayOfWeek } = useAuthStore();
+  const [dismissedPrompt, setDismissedPrompt] = useState(() => {
+    try { return sessionStorage.getItem('duo_calendar_prompt_hidden') === '1'; }
+    catch { return false; }
+  });
   const { permissionStatus, requestPermission } = useReminderStore();
 
   const [viewType, setViewType] = useState<CalendarViewType>('month');
@@ -82,7 +88,7 @@ export const CalendarView: React.FC = () => {
     if (couple?.id) {
       await updatePeriodTracker(couple.id, tracker);
     }
-  }, [couple?.id, isDemoMode]);
+  }, [couple, isDemoMode]);
 
   // Firestore / Demo mode events
   const { events: firestoreEvents } = useCalendarEvents(!isDemoMode ? couple?.id || null : null);
@@ -112,11 +118,11 @@ export const CalendarView: React.FC = () => {
       return { start: currentDate, end: currentDate };
     } else {
       // Agenda: past 7 days to next 60 days
-      const start = subDays(new Date(), 1);
-      const end = addDays(new Date(), 60);
+      const start = subDays(now, 1);
+      const end = addDays(now, 60);
       return { start, end };
     }
-  }, [viewType, currentDate, firstDayOfWeek]);
+  }, [viewType, currentDate, firstDayOfWeek, now]);
 
   // Expand recurring instances and filter by owner
   const expandedEvents = useMemo(() => {
@@ -383,29 +389,19 @@ export const CalendarView: React.FC = () => {
       className="w-full max-w-[1600px] mx-auto space-y-6 pb-24 lg:pb-8"
     >
       {/* Friendly Notification Permission Card (if default) */}
-      {permissionStatus === 'default' && (
-        <div className="p-4 rounded-3xl bg-[var(--surface-2)] border-2 border-[var(--border)] shadow-[0_3px_0_var(--shadow-color)] flex items-center justify-between gap-3 animate-in fade-in">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-2xl bg-[var(--accent)] text-[var(--text)] border-2 border-[var(--border)] flex items-center justify-center shrink-0">
-              <Bell className="w-5 h-5 stroke-[2.5]" />
-            </div>
-            <div className="min-w-0">
-              <h4 className="font-chunky text-sm font-bold text-[var(--text)]">
-                Never miss a shared moment
-              </h4>
-              <p className="font-ui text-xs text-[var(--text-muted)] truncate">
-                Enable reminders so you both get notified for dates and plans!
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={requestPermission}
-            className="px-4 py-2 rounded-xl bg-[var(--accent)] text-[var(--text)] border-2 border-[var(--border)] font-chunky text-xs font-bold shadow-[0_2px_0_var(--shadow-color)] active:translate-y-0.5 active:shadow-none cursor-pointer shrink-0"
-          >
-            Allow Reminders
+      {permissionStatus === 'default' && !dismissedPrompt && (
+        <aside aria-label="Calendar reminders" className="flex items-center gap-2 rounded-2xl border-2 border-[var(--border)] bg-[var(--surface-2)] p-2 font-ui text-sm">
+          <Bell aria-hidden="true" size={19} className="shrink-0" />
+          <span className="flex-1 font-semibold">Event reminders</span>
+          <button type="button" onClick={requestPermission} className="duo-action">Enable</button>
+          <button type="button" aria-label="Dismiss reminder prompt" className="grid place-items-center size-10 shrink-0 rounded-xl"
+            onClick={() => {
+              setDismissedPrompt(true);
+              try { sessionStorage.setItem('duo_calendar_prompt_hidden', '1'); } catch { /* Storage unavailable */ }
+            }}>
+            <DismissIcon size={18} />
           </button>
-        </div>
+        </aside>
       )}
 
       {/* Page Heading Wordmark */}
@@ -413,6 +409,7 @@ export const CalendarView: React.FC = () => {
         <div>
           <h1 className="text-[28px] sm:text-[38px] font-display font-normal text-[var(--text)] tracking-wide">
             <WavyText text="CALENDAR" isDisplay={true} />
+            <Sticker />
           </h1>
           <p className="font-ui font-medium text-xs sm:text-sm text-[var(--text-muted)] mt-0.5">
             moments, dates, and shared plans 🌸
@@ -447,7 +444,7 @@ export const CalendarView: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsMonthPickerOpen(!isMonthPickerOpen)}
-              className="text-2xl sm:text-3xl text-[var(--text)] hover:opacity-80 transition-opacity flex items-center gap-1.5 cursor-pointer"
+              className="text-lg sm:text-3xl text-[var(--text)] hover:opacity-80 transition-opacity flex items-center gap-1.5 cursor-pointer"
             >
               <WavyText text={format(currentDate, 'MMMM yyyy')} />
             </button>

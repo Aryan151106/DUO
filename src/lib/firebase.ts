@@ -10,6 +10,9 @@ import {
   createUserWithEmailAndPassword,
   signOut as firebaseSignOut,
   updateProfile,
+  setPersistence,
+  indexedDBLocalPersistence,
+  browserLocalPersistence,
   type User,
 } from 'firebase/auth';
 import {
@@ -40,6 +43,21 @@ const firebaseConfig = {
 // Initialize Firebase
 export const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+
+// Ensure durable local persistence across mobile browser/PWA reloads
+const persistenceReady = (async () => {
+  if (typeof window === 'undefined') return;
+  try {
+    await setPersistence(auth, indexedDBLocalPersistence);
+  } catch {
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+    } catch (err) {
+      console.warn('[Auth] Could not enforce persistent auth storage:', err);
+    }
+  }
+})();
+
 export const db = initializeFirestore(app, {
   ignoreUndefinedProperties: true,
   localCache: persistentLocalCache({
@@ -55,6 +73,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 // ─── Auth Functions ─────────────────────────────────────────────
 
 export async function signInWithGoogle() {
+  await persistenceReady;
   try {
     const result = await signInWithPopup(auth, googleProvider);
     await ensureProfileExists(result.user);
@@ -72,20 +91,46 @@ export async function signInWithGoogle() {
   }
 }
 
-export async function checkRedirectAuth(): Promise<User | null> {
+export async function checkRedirectAuthWithError(): Promise<{
+  user: User | null;
+  error: string | null;
+}> {
+  await persistenceReady;
   try {
     const result = await getRedirectResult(auth);
     if (result && result.user) {
       await ensureProfileExists(result.user);
-      return result.user;
+      return { user: result.user, error: null };
     }
-  } catch (err) {
+    return { user: null, error: null };
+  } catch (err: any) {
     console.error('Redirect sign-in error:', err);
+    if (err?.code === 'auth/unauthorized-domain') {
+      return {
+        user: null,
+        error: `This domain (${typeof window !== 'undefined' ? window.location.hostname : ''}) is not authorized in Firebase Authentication.`,
+      };
+    }
+    if (err?.code === 'auth/missing-initial-state' || err?.message?.includes('missing initial state')) {
+      return {
+        user: null,
+        error: 'Google sign-in redirect was blocked by browser storage settings. Please allow cookies/popups in Chrome or use email login.',
+      };
+    }
+    return {
+      user: null,
+      error: err?.message || 'Google redirect sign-in failed. Please try again.',
+    };
   }
-  return null;
+}
+
+export async function checkRedirectAuth(): Promise<User | null> {
+  const { user } = await checkRedirectAuthWithError();
+  return user;
 }
 
 export async function signUpWithEmail(email: string, password: string, displayName: string) {
+  await persistenceReady;
   const result = await createUserWithEmailAndPassword(auth, email, password);
   await updateProfile(result.user, { displayName });
   await ensureProfileExists(result.user, displayName);
@@ -93,6 +138,7 @@ export async function signUpWithEmail(email: string, password: string, displayNa
 }
 
 export async function signInWithEmail(email: string, password: string) {
+  await persistenceReady;
   const result = await signInWithEmailAndPassword(auth, email, password);
   await ensureProfileExists(result.user);
   return result.user;
@@ -122,20 +168,41 @@ export interface DuoProfile {
   createdAt: any;
 }
 
-/**
- * Ensures a profile document exists in Firestore for the authenticated user.
- * Called after every sign-in (idempotent — won't overwrite existing profiles).
- */
-async function ensureProfileExists(user: User, overrideName?: string) {
-  const profileRef = doc(db, 'profiles', user.uid);
-  const snap = await getDoc(profileRef);
+// Deduplicate concurrent profile initialization per UID to avoid race conditions
+// between signIn*() and onAuthStateChanged().
+const inFlightProfileOps = new Map<string, Promise<DuoProfile | null>>();
 
-  if (!snap.exists()) {
+/**
+ * Ensures a profile document exists in Firestore for the authenticated user
+ * and returns it. Idempotent — never overwrites an existing profile or coupleId.
+ */
+export async function ensureProfileExists(
+  user: User,
+  overrideName?: string
+): Promise<DuoProfile | null> {
+  const existingOp = inFlightProfileOps.get(user.uid);
+  if (existingOp) return existingOp;
+
+  const op = (async (): Promise<DuoProfile | null> => {
+    const profileRef = doc(db, 'profiles', user.uid);
+    const snap = await getDoc(profileRef);
+
+    if (snap.exists()) {
+      return snap.data() as DuoProfile;
+    }
+
+    const fallbackName =
+      overrideName ||
+      user.displayName ||
+      (user.email ? user.email.split('@')[0] : 'Partner');
+
     const profile: DuoProfile = {
       uid: user.uid,
-      displayName: overrideName || user.displayName || 'Aryan',
+      displayName: fallbackName,
       email: user.email || '',
-      avatarUrl: user.photoURL || `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}`,
+      avatarUrl:
+        user.photoURL ||
+        `https://api.dicebear.com/7.x/avataaars/svg?seed=${user.uid}`,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       theme: 'midnight',
       quietHoursStart: '23:00',
@@ -145,7 +212,13 @@ async function ensureProfileExists(user: User, overrideName?: string) {
       createdAt: serverTimestamp(),
     };
     await setDoc(profileRef, profile);
-  }
+    return profile;
+  })().finally(() => {
+    inFlightProfileOps.delete(user.uid);
+  });
+
+  inFlightProfileOps.set(user.uid, op);
+  return op;
 }
 
 /**

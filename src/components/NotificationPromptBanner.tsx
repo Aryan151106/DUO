@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useAuthStore } from '../lib/store';
 import { useNotificationStore } from '../lib/notifications';
 import { Bell, X, Sparkles } from 'lucide-react';
@@ -6,15 +6,11 @@ import { Bell, X, Sparkles } from 'lucide-react';
 export const NotificationPromptBanner: React.FC = () => {
   const { currentUser } = useAuthStore();
   const { permission, requestPermissionAndToken } = useNotificationStore();
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissed, setDismissed] = useState(() => {
+    try { return sessionStorage.getItem('duo_notif_banner_dismissed') === 'true'; }
+    catch { return false; }
+  });
   const [grantedFeedback, setGrantedFeedback] = useState(false);
-
-  useEffect(() => {
-    try {
-      const isDismissed = sessionStorage.getItem('duo_notif_banner_dismissed') === 'true';
-      if (isDismissed) setDismissed(true);
-    } catch {}
-  }, []);
 
   if (dismissed || grantedFeedback) return null;
   if (typeof window === 'undefined' || !('Notification' in window)) return null;

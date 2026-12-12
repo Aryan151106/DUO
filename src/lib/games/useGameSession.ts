@@ -1,3 +1,4 @@
+import { useScopeChange } from '../useScopeChange';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../firebase';
@@ -59,7 +60,7 @@ export function useGameSession(gameType: GameType | null, mode: GameMode) {
   const [secretWord, setSecretWord] = useState<string | null>(null);
   const [doodleStrokes, setDoodleStrokes] = useState<DoodleStroke[]>([]);
   const [incomingLiveChunk, setIncomingLiveChunk] = useState<DoodleStrokeChunk | null>(null);
-  const [status, setStatus] = useState<GameStatus | 'connecting' | 'reconnecting' | 'error'>('connecting');
+  const [status, setStatus] = useState<GameStatus | 'connecting' | 'reconnecting' | 'error'>(gameType && mode === 'online' ? 'connecting' : 'setup');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [rematchRequested, setRematchRequested] = useState(false);
   const [rematchMode, setRematchMode] = useState<'keep' | 'change' | null>(null);
@@ -164,23 +165,22 @@ export function useGameSession(gameType: GameType | null, mode: GameMode) {
     setStatus('setup');
   }, [gameType]);
 
-  // ─── Online Mode Socket & Firestore Synchronization ───────────────────────
-  useEffect(() => {
-    if (!gameType) {
-      setSession(null);
-      setStatus('setup');
-      return;
-    }
-
-    if (!isOnline) {
-      initLocalSession();
-      return;
-    }
-
-    let isMounted = true;
-    setStatus('connecting');
+  if (useScopeChange(JSON.stringify([gameType, mode, coupleId, myUid]))) {
+    setSession(null);
+    setStatus(gameType && isOnline ? 'connecting' : 'setup');
     setErrorMessage(null);
+    setSecretWord(null);
+    setDoodleStrokes([]);
+    setIncomingLiveChunk(null);
+  }
 
+  useEffect(() => {
+    if (!gameType) return;
+    if (!isOnline) {
+      const frame = requestAnimationFrame(initLocalSession);
+      return () => cancelAnimationFrame(frame);
+    }
+    let isMounted = true;
     const sessionId = `game-${coupleId}-${gameType}`.toLowerCase();
 
     // 1. Listen to Firestore session doc for persistent recovery across navigation/refresh

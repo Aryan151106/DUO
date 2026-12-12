@@ -1,3 +1,4 @@
+import { useScopeChange } from '../../lib/useScopeChange';
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuthStore } from '../../lib/store';
 import {
@@ -115,6 +116,16 @@ export const SettingsModal: React.FC = () => {
     setTogetherSubTab,
   } = useAuthStore();
 
+  const saveQuietTime = (field: 'quietHoursStart' | 'quietHoursEnd', value: string) => {
+    if (!value) return;
+    setCurrentUser({ [field]: value });
+    if (!useAuthStore.getState().isDemoMode) {
+      void updateProfile(currentUser.id, { [field]: value }).catch(() => {
+        window.alert('Could not save quiet hours. Please try again.');
+      });
+    }
+  };
+
   const [activeSettingsTab, setActiveSettingsTab] = useState<SettingsTab>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('duo_settings_active_tab') as SettingsTab | null;
@@ -152,10 +163,10 @@ export const SettingsModal: React.FC = () => {
     return localStorage.getItem(key) || '';
   });
 
-  useEffect(() => {
+  if (useScopeChange(currentUser?.id)) {
     const key = currentUser?.id ? `duo_private_notes_${currentUser.id}` : 'duo_private_notes';
     setPrivateNotes(localStorage.getItem(key) || '');
-  }, [currentUser?.id]);
+  }
 
   // OneSignal & Push Test state
   const [deviceTesting, setDeviceTesting] = useState(false);
@@ -203,10 +214,11 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const refreshSubscription = React.useEffectEvent(refreshOsState);
   useEffect(() => {
-    refreshOsState();
-    const timer = setInterval(refreshOsState, 3000);
-    return () => clearInterval(timer);
+    const initial = window.setTimeout(refreshSubscription, 0);
+    const timer = setInterval(refreshSubscription, 3000);
+    return () => { clearInterval(timer); clearTimeout(initial); };
   }, [currentUser?.id]);
 
   const handleSubscribePhone = async () => {
@@ -548,7 +560,7 @@ export const SettingsModal: React.FC = () => {
     <div className="w-full max-w-[1500px] mx-auto px-2.5 sm:px-4 md:px-6 pb-28 pt-2 min-w-0">
       {/* CATEGORY SELECTOR TABS (MOBILE OPTIMIZED) */}
       <div className="sticky top-0 z-20 -mx-2.5 sm:-mx-4 md:-mx-6 px-2.5 sm:px-4 md:px-6 py-2.5 mb-4 sm:mb-6 bg-[var(--bg)]/95 backdrop-blur-md border-b-2 border-[var(--border)] transition-all">
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1" role="tablist" aria-label="Settings Categories">
+        <div className="settings-tabs flex items-center gap-2 overflow-x-auto no-scrollbar py-1" role="tablist" aria-label="Settings Categories">
           {SETTINGS_TABS.map((t) => {
             const Icon = t.icon;
             const isActive = activeSettingsTab === t.id;
@@ -565,7 +577,7 @@ export const SettingsModal: React.FC = () => {
                 }}
                 className={`flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-xl font-chunky text-xs font-bold transition-all whitespace-nowrap cursor-pointer select-none border-2 shrink-0 ${
                   isActive
-                    ? 'bg-[var(--accent)] text-white border-[var(--border)] shadow-[0_2px_0_var(--shadow-color)] scale-[1.02]'
+                    ? 'bg-[var(--accent)] text-[var(--on)] border-[var(--border)] shadow-[0_2px_0_var(--shadow-color)] scale-[1.02]'
                     : 'bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] border-[var(--border)] hover:bg-[var(--surface-2)] shadow-xs'
                 }`}
               >
@@ -1000,7 +1012,7 @@ export const SettingsModal: React.FC = () => {
           </div>
 
           <p className="font-clean text-xs text-[var(--text-muted)] leading-relaxed">
-            Incoming calls and messages wake up your phone even when the app is completely closed or locked. Push notifications are dispatched through the authenticated <strong>Node.js Server</strong> directly to <strong>OneSignal Web Push</strong>. No Firebase Cloud Functions are used.
+            Incoming calls and messages wake up your phone even when the app is completely closed or locked. Push notifications are dispatched through the authenticated <strong>Node.js Server</strong> directly to <strong>OneSignal Web Push</strong>. Scheduled task reminders use Firebase Cloud Functions.
           </p>
 
           {/* Quick status summary cards */}
@@ -1748,7 +1760,7 @@ export const SettingsModal: React.FC = () => {
               <input
                 type="time"
                 value={currentUser.quietHoursStart}
-                onChange={(e) => setCurrentUser({ quietHoursStart: e.target.value })}
+                onChange={(e) => saveQuietTime('quietHoursStart', e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-[var(--surface)] border-2 border-[var(--border)] text-[var(--text)] font-numeric text-xs font-semibold"
               />
             </div>
@@ -1760,7 +1772,7 @@ export const SettingsModal: React.FC = () => {
               <input
                 type="time"
                 value={currentUser.quietHoursEnd}
-                onChange={(e) => setCurrentUser({ quietHoursEnd: e.target.value })}
+                onChange={(e) => saveQuietTime('quietHoursEnd', e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-[var(--surface)] border-2 border-[var(--border)] text-[var(--text)] font-numeric text-xs font-semibold"
               />
             </div>

@@ -4,29 +4,40 @@ import { signInWithGoogle, signInWithEmail, signUpWithEmail } from '../../lib/fi
 import { soundEffects } from '../../lib/sound';
 
 interface LoginPageProps {
+  initialError?: string | null;
   onSuccess?: () => void;
   onEnterDemo?: () => void;
 }
 
-export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess, onEnterDemo }) => {
+export const LoginPage: React.FC<LoginPageProps> = ({ initialError, onSuccess, onEnterDemo }) => {
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError || null);
+
+  const [previousError, setPreviousError] = useState(initialError);
+  if (previousError !== initialError) {
+    setPreviousError(initialError);
+    setError(initialError || null);
+  }
 
   const handleGoogleLogin = async () => {
     try {
       setLoading(true);
       setError(null);
       soundEffects.playPop();
-      await signInWithGoogle();
-      onSuccess?.();
+      const user = await signInWithGoogle();
+      if (user) {
+        onSuccess?.();
+      }
     } catch (err: any) {
       console.error('Google Sign-in failed:', err);
       if (err?.code === 'auth/configuration-not-found' || err?.code === 'auth/operation-not-allowed') {
         setError('Google Sign-In needs to be enabled in Firebase Console. Go to Authentication → Sign-in method → Enable Google.');
+      } else if (err?.code === 'auth/unauthorized-domain') {
+        setError(`This domain (${window.location.hostname}) is not authorized in Firebase Authentication. Add it under Authentication → Settings → Authorized domains.`);
       } else if (err?.code === 'auth/api-key-not-valid' || err?.message?.includes('api-key')) {
         setError('Firebase project is being configured. You can use Demo Mode below while setup completes!');
       } else if (err?.code === 'auth/popup-closed-by-user') {

@@ -2,44 +2,47 @@
 export interface QueuedMutation {
   id: string;
   clientId: string;
-  type: 'task_insert' | 'task_update' | 'task_delete' | 'message_send';
+  type: 'notification' | 'task_insert' | 'task_update' | 'task_delete' | 'message_send';
   payload: any;
   createdAt: number;
 }
 
 const STORAGE_KEY = 'duo_offline_mutation_queue_v1';
 
-class OfflineQueue {
+export class OfflineQueue {
+  private readonly key: string;
   private queue: QueuedMutation[] = [];
   private isProcessing: boolean = false;
 
-  constructor() {
+  constructor(privateKey = STORAGE_KEY) {
+    this.key = privateKey;
     this.loadFromStorage();
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', () => this.replay());
-    }
+
   }
 
   private loadFromStorage() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = localStorage.getItem(this.key);
       if (raw) {
-        this.queue = JSON.parse(raw);
+        const rows = JSON.parse(raw);
+        if (Array.isArray(rows)) this.queue = rows.filter(item => item?.clientId);
       }
-    } catch (e) {
+    } catch {
       this.queue = [];
     }
   }
 
   private saveToStorage() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.queue));
+      localStorage.setItem(this.key, JSON.stringify(this.queue));
     } catch (e) {
       console.warn('Failed to save offline queue:', e);
     }
   }
 
   public enqueue(item: Omit<QueuedMutation, 'id' | 'createdAt'>): QueuedMutation {
+    const existing = this.queue.find(entry => entry.clientId === item.clientId);
+    if (existing) return existing;
     const mutation: QueuedMutation = {
       ...item,
       id: `queue-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
@@ -48,10 +51,12 @@ class OfflineQueue {
     this.queue.push(mutation);
     this.saveToStorage();
 
-    if (navigator.onLine) {
-      this.replay();
-    }
+
     return mutation;
+  }
+
+  public reload() {
+    if (!this.isProcessing) this.loadFromStorage();
   }
 
   public getQueueLength(): number {
@@ -59,18 +64,17 @@ class OfflineQueue {
   }
 
   public async replay(executor?: (item: QueuedMutation) => Promise<boolean>) {
-    if (this.isProcessing || this.queue.length === 0 || !navigator.onLine) return;
+    if (!executor || this.isProcessing || this.queue.length === 0 || !navigator.onLine) return;
     this.isProcessing = true;
 
     try {
       while (this.queue.length > 0) {
         const item = this.queue[0];
-        if (executor) {
-          try {
-            await executor(item);
-          } catch (e) {
-            console.error('Error executing queued mutation:', e);
-          }
+        try {
+          if (!await executor(item)) break;
+        } catch (error) {
+          console.warn('Offline mutation retained for retry:', error);
+          break;
         }
 
         this.queue.shift();

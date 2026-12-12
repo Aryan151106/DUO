@@ -275,6 +275,64 @@ export async function requestCamera(
 }
 
 /**
+ * Horizontally flips an image Blob so selfie/front-facing photos
+ * match the natural mirrored preview seen by the user.
+ */
+export async function mirrorImageBlob(blob: Blob): Promise<Blob> {
+  try {
+    let imgBitmap: ImageBitmap | HTMLImageElement;
+    if (typeof createImageBitmap === 'function') {
+      try {
+        imgBitmap = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      } catch {
+        imgBitmap = await createImageBitmap(blob);
+      }
+    } else {
+      imgBitmap = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(blob);
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          resolve(img);
+        };
+        img.onerror = (e) => {
+          URL.revokeObjectURL(url);
+          reject(e);
+        };
+        img.src = url;
+      });
+    }
+
+    const width = imgBitmap.width;
+    const height = imgBitmap.height;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return blob;
+
+    ctx.translate(width, 0);
+    ctx.scale(-1, 1);
+    ctx.drawImage(imgBitmap, 0, 0, width, height);
+
+    if ('close' in imgBitmap && typeof (imgBitmap as ImageBitmap).close === 'function') {
+      (imgBitmap as ImageBitmap).close();
+    }
+
+    return await new Promise<Blob>((resolve) => {
+      canvas.toBlob(
+        (mirroredBlob) => resolve(mirroredBlob || blob),
+        blob.type || 'image/jpeg',
+        0.95
+      );
+    });
+  } catch (err) {
+    console.warn('[Camera] Mirroring failed, using unmirrored photo:', err);
+    return blob;
+  }
+}
+
+/**
  * React hook managing camera lifecycle, tracks cleanup, StrictMode double-mounting,
  * and device switching.
  */
@@ -411,42 +469,110 @@ export function useCamera(defaultOptions: CameraOptions = {}) {
     }
   }, [facingMode, availableDevices, selectedDeviceId, start]);
 
-  // Capture still photo to Blob
+  // Capture still photo to File (using high-res ImageCapture API if supported, or falling back cleanly to video frame)
   const capturePhoto = useCallback(
     async (videoElement: HTMLVideoElement | null): Promise<File | null> => {
-      if (!videoElement) return null;
-      const videoWidth = videoElement.videoWidth || 640;
-      const videoHeight = videoElement.videoHeight || 480;
+      // 1. Try ImageCapture API if available on the current track for high-resolution still capture
+      const videoTrack = activeStreamRef.current
+        ?.getVideoTracks()
+        .find((t) => t.readyState === 'live');
 
-      const canvas = document.createElement('canvas');
-      canvas.width = videoWidth;
-      canvas.height = videoHeight;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
+      if (typeof window !== 'undefined' && 'ImageCapture' in window && videoTrack) {
+        try {
+          const imageCapture = new (window as any).ImageCapture(videoTrack);
 
-      // If front camera, mirror image back to natural orientation
-      if (facingMode === 'user') {
-        ctx.translate(videoWidth, 0);
-        ctx.scale(-1, 1);
-      }
-      ctx.drawImage(videoElement, 0, 0, videoWidth, videoHeight);
-
-      return new Promise<File | null>((resolve) => {
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              resolve(null);
-              return;
+          // Query photo capabilities to capture at highest practical resolution supported
+          let photoSettings: any = undefined;
+          try {
+            if (typeof imageCapture.getPhotoCapabilities === 'function') {
+              const caps = await imageCapture.getPhotoCapabilities();
+              if (caps) {
+                photoSettings = {};
+                if (caps.imageWidth?.max) photoSettings.imageWidth = caps.imageWidth.max;
+                if (caps.imageHeight?.max) photoSettings.imageHeight = caps.imageHeight.max;
+              }
             }
-            const file = new File([blob], `camera-${Date.now()}.jpg`, {
+          } catch {
+            // Ignore capability query failure
+          }
+
+          let rawBlob: Blob | null = null;
+          try {
+            rawBlob = await (photoSettings
+              ? imageCapture.takePhoto(photoSettings)
+              : imageCapture.takePhoto());
+          } catch {
+            // Retry without photoSettings if camera rejected specific dimension parameters
+            rawBlob = await imageCapture.takePhoto();
+          }
+
+          if (rawBlob) {
+            let finalBlob: Blob = rawBlob;
+            // If front-facing camera, mirror to preserve natural selfie orientation
+            if (facingMode === 'user') {
+              finalBlob = await mirrorImageBlob(rawBlob);
+            }
+            return new File([finalBlob], `camera-${Date.now()}.jpg`, {
               type: 'image/jpeg',
             });
-            resolve(file);
-          },
-          'image/jpeg',
-          0.9
+          }
+        } catch (imgCaptureErr) {
+          console.warn(
+            '[Camera] ImageCapture API failed, falling back to video frame canvas capture:',
+            imgCaptureErr
+          );
+        }
+      }
+
+      // 2. Fallback cleanly to video-frame canvas capture
+      if (!videoElement) {
+        setErrorMessage('Camera preview element is not available.');
+        return null;
+      }
+
+      try {
+        const videoWidth = videoElement.videoWidth || 640;
+        const videoHeight = videoElement.videoHeight || 480;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = videoWidth;
+        canvas.height = videoHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setErrorMessage('Could not initialize canvas context for photo capture.');
+          return null;
+        }
+
+        // If front camera, mirror image back to natural orientation
+        if (facingMode === 'user') {
+          ctx.translate(videoWidth, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(videoElement, 0, 0, videoWidth, videoHeight);
+
+        return await new Promise<File | null>((resolve) => {
+          canvas.toBlob(
+            (blob) => {
+              if (!blob) {
+                resolve(null);
+                return;
+              }
+              const file = new File([blob], `camera-${Date.now()}.jpg`, {
+                type: 'image/jpeg',
+              });
+              resolve(file);
+            },
+            'image/jpeg',
+            0.92
+          );
+        });
+      } catch (fallbackErr: any) {
+        console.error('[Camera] Fallback video-frame capture failed:', fallbackErr);
+        setErrorMessage(
+          'Failed to capture photo: ' + (fallbackErr?.message || 'Unknown error')
         );
-      });
+        return null;
+      }
     },
     [facingMode]
   );

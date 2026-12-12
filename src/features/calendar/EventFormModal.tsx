@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { useScopeChange } from '../../lib/useScopeChange';
+import React, { useState } from 'react';
 import type { CalendarEvent, RepeatRule, EventFrequency, RecurrenceEndType } from '../../lib/calendar';
 import { buildReminders } from '../../lib/calendar';
 import { useAuthStore } from '../../lib/store';
@@ -62,6 +63,7 @@ export const EventFormModal: React.FC<EventFormModalProps> = ({
 }) => {
   const { currentUser, partnerUser } = useAuthStore();
 
+  const [fallbackDate] = useState(() => new Date().toLocaleDateString('en-CA'));
   const [title, setTitle] = useState('');
   const [startDate, setStartDate] = useState('');
   const [allDay, setAllDay] = useState(false);
@@ -87,7 +89,10 @@ export const EventFormModal: React.FC<EventFormModalProps> = ({
   const [remindTarget, setRemindTarget] = useState<'me' | 'partner' | 'both'>('both');
   const [reminderMessage, setReminderMessage] = useState('');
 
-  useEffect(() => {
+  const [initialized, setInitialized] = useState(false);
+  const changed = useScopeChange(JSON.stringify([isOpen, initialEvent?.id, initialDate, initialTime, currentUser.id]));
+  if (isOpen && (!initialized || changed)) {
+    setInitialized(true);
     if (initialEvent) {
       setTitle(initialEvent.title);
       setStartDate(initialEvent.startDate);
@@ -134,7 +139,7 @@ export const EventFormModal: React.FC<EventFormModalProps> = ({
       }
     } else {
       // New Event defaults
-      const today = new Date().toISOString().split('T')[0];
+      const today = initialDate || fallbackDate;
       setTitle('');
       setStartDate(initialDate || today);
       setAllDay(false);
@@ -151,7 +156,7 @@ export const EventFormModal: React.FC<EventFormModalProps> = ({
       setSelectedReminderMinutes([15]);
       setReminderMessage('');
     }
-  }, [initialEvent, initialDate, initialTime, currentUser.id, isOpen]);
+  }
 
   if (!isOpen) return null;
 

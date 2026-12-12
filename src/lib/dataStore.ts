@@ -15,6 +15,8 @@ export interface TaskItem {
   startAt?: string | null; // ISO UTC string or null for Anytime
   timeZone?: string; // Creator's IANA timezone
   priority?: 'normal' | 'important' | 'urgent';
+  seriesId?: string;
+  nextOccurrenceId?: string;
   repeatRule?: 'once' | 'daily' | 'weekdays' | 'weekly';
   reminders?: TaskReminder[];
   attachments?: FileAttachment[];
@@ -23,6 +25,7 @@ export interface TaskItem {
   completed_by?: string | null;
   deleted_at?: string | null;
   snoozedUntil?: string | null;
+  reminderSnoozes?: Record<string, Record<string, string>>;
   lastNudgedAt?: string | null;
   created_at?: string;
   updated_at: string;

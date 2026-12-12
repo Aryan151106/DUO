@@ -1,3 +1,4 @@
+import { useScopeChange } from './useScopeChange';
 /**
  * Shared Media Engine (src/lib/sharedMedia.ts)
  *
@@ -92,88 +93,21 @@ export function useSharedMedia(
   pageSize: number = 30
 ) {
   const isDemo = useAuthStore((s) => s.isDemoMode);
-  const [items, setItems] = useState<SharedMediaItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const local = isDemo || !coupleId || coupleId === 'couple-duo-main';
+  const [items, setItems] = useState<SharedMediaItem[]>(() => local ? getLocalMedia() : []);
+  const [loading, setLoading] = useState(!local);
   const [hasMore, setHasMore] = useState(false);
   const [lastDoc, setLastDoc] = useState<QueryDocumentSnapshot<DocumentData> | null>(null);
 
-  // Live subscription to dedicated couples/{coupleId}/sharedMedia index
+  if (useScopeChange(JSON.stringify([coupleId, isDemo, pageSize]))) {
+    setItems(local ? getLocalMedia() : []);
+    setLastDoc(null);
+    setHasMore(false);
+    setLoading(!local);
+  }
+
   useEffect(() => {
-    if (isDemo || !coupleId || coupleId === 'couple-duo-main') {
-      // Demo mode aggregation
-      const chatMsgs = duoDataStore.getMessages();
-      const taskList = duoDataStore.getTasks();
-
-      const list: SharedMediaItem[] = [];
-
-      for (const m of chatMsgs) {
-        if (m.attachments) {
-          for (const att of m.attachments) {
-            const cat = att.type === 'video' ? 'videos' : 'photos';
-            list.push({
-              id: att.id,
-              category: cat,
-              name: att.fileName,
-              url: att.url,
-              thumbnailUrl: att.thumbnailUrl || att.url,
-              path: att.path,
-              thumbnailPath: att.thumbnailPath,
-              createdAt: att.createdAt || m.created_at || new Date().toISOString(),
-              timestamp: new Date(att.createdAt || m.created_at || Date.now()).getTime(),
-              source: 'chat',
-              sourceId: m.id,
-              senderId: m.sender_id,
-              size: att.size,
-              caption: m.content,
-            });
-          }
-        }
-        if (m.message_type === 'doodle' && m.media_url) {
-          list.push({
-            id: `doodle-${m.id}`,
-            category: 'doodles',
-            name: 'Shared Doodle',
-            url: m.media_url,
-            thumbnailUrl: m.metadata?.doodlePreview || m.media_url,
-            createdAt: m.created_at || new Date().toISOString(),
-            timestamp: new Date(m.created_at || Date.now()).getTime(),
-            source: 'doodle',
-            sourceId: m.id,
-            senderId: m.sender_id,
-            caption: m.content,
-          });
-        }
-      }
-
-      for (const t of taskList) {
-        if (t.attachments) {
-          for (const att of t.attachments) {
-            const cat = att.type === 'video' ? 'videos' : 'photos';
-            list.push({
-              id: att.id,
-              category: cat,
-              name: att.fileName,
-              url: att.url,
-              thumbnailUrl: att.thumbnailUrl || att.url,
-              path: att.path,
-              createdAt: att.createdAt || new Date().toISOString(),
-              timestamp: new Date(att.createdAt || Date.now()).getTime(),
-              source: 'task',
-              sourceId: t.id,
-              size: att.size,
-            });
-          }
-        }
-      }
-
-      list.sort((a, b) => b.timestamp - a.timestamp);
-      setItems(list);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-
+    if (isDemo || !coupleId || coupleId === 'couple-duo-main') return;
     const mediaRef = collection(db, 'couples', coupleId, 'sharedMedia');
     let q = query(
       mediaRef,
@@ -354,4 +288,75 @@ export function useSharedMedia(
     hasMore,
     loadMore,
   };
+}
+
+function getLocalMedia() {
+  // Demo mode aggregation
+  const chatMsgs = duoDataStore.getMessages();
+  const taskList = duoDataStore.getTasks();
+
+  const list: SharedMediaItem[] = [];
+
+  for (const m of chatMsgs) {
+    if (m.attachments) {
+      for (const att of m.attachments) {
+        const cat = att.type === 'video' ? 'videos' : 'photos';
+        list.push({
+          id: att.id,
+          category: cat,
+          name: att.fileName,
+          url: att.url,
+          thumbnailUrl: att.thumbnailUrl || att.url,
+          path: att.path,
+          thumbnailPath: att.thumbnailPath,
+          createdAt: att.createdAt || m.created_at || new Date().toISOString(),
+          timestamp: new Date(att.createdAt || m.created_at || Date.now()).getTime(),
+          source: 'chat',
+          sourceId: m.id,
+          senderId: m.sender_id,
+          size: att.size,
+          caption: m.content,
+        });
+      }
+    }
+    if (m.message_type === 'doodle' && m.media_url) {
+      list.push({
+        id: `doodle-${m.id}`,
+        category: 'doodles',
+        name: 'Shared Doodle',
+        url: m.media_url,
+        thumbnailUrl: m.metadata?.doodlePreview || m.media_url,
+        createdAt: m.created_at || new Date().toISOString(),
+        timestamp: new Date(m.created_at || Date.now()).getTime(),
+        source: 'doodle',
+        sourceId: m.id,
+        senderId: m.sender_id,
+        caption: m.content,
+      });
+    }
+  }
+
+  for (const t of taskList) {
+    if (t.attachments) {
+      for (const att of t.attachments) {
+        const cat = att.type === 'video' ? 'videos' : 'photos';
+        list.push({
+          id: att.id,
+          category: cat,
+          name: att.fileName,
+          url: att.url,
+          thumbnailUrl: att.thumbnailUrl || att.url,
+          path: att.path,
+          createdAt: att.createdAt || new Date().toISOString(),
+          timestamp: new Date(att.createdAt || Date.now()).getTime(),
+          source: 'task',
+          sourceId: t.id,
+          size: att.size,
+        });
+      }
+    }
+  }
+
+  list.sort((a, b) => b.timestamp - a.timestamp);
+  return list;
 }

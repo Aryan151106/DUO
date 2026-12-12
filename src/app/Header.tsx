@@ -32,14 +32,14 @@ export const Header: React.FC = () => {
       <div className="w-full max-w-[1200px] mx-auto px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4">
         {/* Brand & Partner Status: Two clear lines */}
         <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-2xl bg-[var(--surface-2)] border-2 border-[var(--border)] flex items-center justify-center p-1.5 shrink-0 shadow-xs">
+          <div className="max-[440px]:hidden w-10 h-10 rounded-2xl bg-[var(--surface-2)] border-2 border-[var(--border)] flex items-center justify-center p-1.5 shrink-0 shadow-xs">
             <img src="/logo.svg" alt="AV" className="w-full h-full object-contain" />
           </div>
 
           <div className="min-w-0">
             {/* Line 1: Names in --font-ui 600 */}
             <div className="flex items-center gap-2">
-              <span className="font-ui font-semibold text-base sm:text-lg text-[var(--text)] tracking-tight leading-none truncate">
+              <span className="font-ui font-semibold text-sm sm:text-lg text-[var(--text)] tracking-tight leading-none truncate">
                 {currentUser.displayName || 'Aryan'} & {partnerUser.displayName || 'Vidhi'}
               </span>
               {isDemoMode && (
@@ -58,7 +58,7 @@ export const Header: React.FC = () => {
               />
               <span className="truncate">
                 {partnerTyping ? 'Typing…' : isPartnerOnline ? 'Online' : 'Offline'}{' '}
-                <span className="tabular-nums font-ui font-semibold text-[var(--text)]">
+                <span className="max-[440px]:hidden tabular-nums font-ui font-semibold text-[var(--text)]">
                   {partnerTimeStr}
                 </span>
               </span>
@@ -111,7 +111,7 @@ export const Header: React.FC = () => {
             className="h-11 min-h-[44px] px-3 rounded-2xl bg-[var(--surface-2)] hover:bg-[var(--accent)]/30 border-2 border-[var(--border)] text-[var(--text)] flex items-center gap-1.5 shadow-[0_2px_0_var(--shadow-color)] active:translate-y-0.5 active:shadow-none transition-all cursor-pointer shrink-0 font-ui text-xs font-bold"
             aria-label="Download and install AV app"
           >
-            <GoogleIcon name="download" size={18} className="text-[var(--accent)]" />
+            <GoogleIcon name="download" size={18} />
             <span className="hidden sm:inline">GET APP</span>
           </button>
 

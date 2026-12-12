@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   X,
@@ -15,6 +16,7 @@ import {
   ChevronLeft,
   ChevronRight,
   RefreshCw,
+  MoreVertical,
 } from 'lucide-react';
 import type { FileAttachment } from '../lib/attachments';
 import { formatFileSize } from '../lib/attachments';
@@ -35,7 +37,16 @@ function formatTime(seconds: number): string {
   return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
 }
 
-export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
+export const MediaViewerModal: React.FC<MediaViewerModalProps> = props =>
+  props.isOpen ? createPortal(
+    <div role="dialog" aria-modal="true" aria-label="Media viewer"
+      onClick={e => e.stopPropagation()}
+      onPointerDown={e => e.stopPropagation()} onTouchStart={e => e.stopPropagation()}>
+      <OpenViewer key={props.initialIndex ?? 0} {...props} />
+    </div>, document.body
+  ) : null;
+
+const OpenViewer: React.FC<MediaViewerModalProps> = ({
   isOpen,
   onClose,
   items,
@@ -48,6 +59,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
 
   const [currentIndex, setCurrentIndex] = useState<number>(initialIndex);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   // Photo state
   const [zoomLevel, setZoomLevel] = useState(1);
@@ -70,6 +82,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const controlsTimeoutRef = useRef<any>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Touch gesture tracking for pinch-to-zoom & panning
   const touchStateRef = useRef<{
@@ -112,10 +126,11 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const currentMedia: FileAttachment | undefined = viewableItems[safeIndex];
 
   // Reset transforms whenever changing media
-  const resetMediaState = useCallback(() => {
+  const resetMediaState = () => {
     setZoomLevel(1);
     setPanOffset({ x: 0, y: 0 });
     setRotation(0);
+    setIsMobileMenuOpen(false);
     setIsImageLoading(true);
     setImageError(false);
 
@@ -128,16 +143,84 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       videoRef.current.pause();
       videoRef.current.currentTime = 0;
     }
-  }, []);
+  };
 
-  // Update index when initialIndex changes or modal opens
+  // Close mobile overflow menu on outside click or touch
   useEffect(() => {
-    if (isOpen) {
-      const idx = Math.max(0, Math.min(initialIndex, viewableItems.length - 1));
-      setCurrentIndex(idx);
-      resetMediaState();
+    const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setIsMobileMenuOpen(false);
+      }
+    };
+    if (isMobileMenuOpen) {
+      document.addEventListener('mousedown', handleOutsideClick);
+      document.addEventListener('touchstart', handleOutsideClick);
     }
-  }, [isOpen, initialIndex, viewableItems.length, resetMediaState]);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+    };
+  }, [isMobileMenuOpen]);
+
+  /**
+   * Calculates valid pan bounds and clamps { x, y } so the image
+   * cannot be dragged completely outside the visible stage.
+   * Accounts for rotation (90°/270° orientation swap), zoom, and rendered image size.
+   */
+  const clampPan = useCallback(
+    (targetX: number, targetY: number, zoom: number, rot: number) => {
+      if (zoom <= 1) return { x: 0, y: 0 };
+      const img = imgRef.current;
+      const stage = stageContainerRef.current;
+      if (!img || !stage) return { x: targetX, y: targetY };
+
+      const baseWidth = img.offsetWidth || 0;
+      const baseHeight = img.offsetHeight || 0;
+      const stageWidth = stage.clientWidth || window.innerWidth;
+      const stageHeight = stage.clientHeight || window.innerHeight;
+
+      if (baseWidth === 0 || baseHeight === 0) {
+        return { x: targetX, y: targetY };
+      }
+
+      // When rotated 90deg or 270deg, width and height on screen are swapped
+      const isRotated90 = (rot / 90) % 2 !== 0;
+      const visualWidth = (isRotated90 ? baseHeight : baseWidth) * zoom;
+      const visualHeight = (isRotated90 ? baseWidth : baseHeight) * zoom;
+
+      // Allow panning between edges so the photo cannot be dragged outside visible stage
+      const maxPanX = Math.max(0, (visualWidth - stageWidth) / 2);
+      const maxPanY = Math.max(0, (visualHeight - stageHeight) / 2);
+
+      const clampedX = Math.min(maxPanX, Math.max(-maxPanX, targetX));
+      const clampedY = Math.min(maxPanY, Math.max(-maxPanY, targetY));
+
+      return {
+        x: clampedX === 0 ? 0 : clampedX,
+        y: clampedY === 0 ? 0 : clampedY,
+      };
+    },
+    []
+  );
+
+  // Read the stage bounds after the transformed image has laid out.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      setPanOffset(prev => zoomLevel <= 1 ? { x: 0, y: 0 } : clampPan(prev.x, prev.y, zoomLevel, rotation));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [zoomLevel, rotation, clampPan]);
+
+  // Recalculate pan bounds when window/viewport is resized
+  useEffect(() => {
+    const handleResize = () => {
+      if (zoomLevel > 1) {
+        setPanOffset((prev) => clampPan(prev.x, prev.y, zoomLevel, rotation));
+      }
+    };
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
+  }, [zoomLevel, rotation, clampPan]);
 
   // Lock body scroll while modal is open
   useEffect(() => {
@@ -146,6 +229,27 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = orig;
+    };
+  }, [isOpen]);
+
+  // Synchronize fullscreen state with browser hardware ESC and swipe gestures
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleFsChange = () => {
+      const isFs = Boolean(
+        document.fullscreenElement ||
+        (document as any).webkitFullscreenElement ||
+        (document as any).mozFullScreenElement ||
+        (document as any).msFullscreenElement
+      );
+      setIsFullscreen(isFs);
+    };
+
+    document.addEventListener('fullscreenchange', handleFsChange);
+    document.addEventListener('webkitfullscreenchange', handleFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFsChange);
+      document.removeEventListener('webkitfullscreenchange', handleFsChange);
     };
   }, [isOpen]);
 
@@ -163,56 +267,38 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   }, [isPlaying]);
 
   useEffect(() => {
-    bumpActivity();
+    const frame = requestAnimationFrame(bumpActivity);
     return () => {
+      cancelAnimationFrame(frame);
       if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
     };
   }, [bumpActivity]);
 
   // Navigate prev/next
-  const handlePrev = useCallback(() => {
+  const handlePrev = () => {
     if (viewableItems.length <= 1) return;
     soundEffects.playPop();
     resetMediaState();
     setCurrentIndex((prev) => (prev > 0 ? prev - 1 : viewableItems.length - 1));
     bumpActivity();
-  }, [viewableItems.length, resetMediaState, bumpActivity]);
+  };
 
-  const handleNext = useCallback(() => {
+  const handleNext = () => {
     if (viewableItems.length <= 1) return;
     soundEffects.playPop();
     resetMediaState();
     setCurrentIndex((prev) => (prev < viewableItems.length - 1 ? prev + 1 : 0));
     bumpActivity();
-  }, [viewableItems.length, resetMediaState, bumpActivity]);
+  };
 
-  const handleClose = useCallback(() => {
+  const handleClose = () => {
     if (videoRef.current) {
       videoRef.current.pause();
       videoRef.current.currentTime = 0;
     }
     resetMediaState();
     onClose();
-  }, [onClose, resetMediaState]);
-
-  // Keyboard navigation
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        handleClose();
-      } else if (e.key === 'ArrowLeft') {
-        handlePrev();
-      } else if (e.key === 'ArrowRight') {
-        handleNext();
-      } else if (e.key === ' ' && currentMedia?.type === 'video') {
-        e.preventDefault();
-        togglePlayPause();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, handleClose, handlePrev, handleNext, currentMedia?.type]);
+  };
 
   // Video Controls
   const togglePlayPause = () => {
@@ -228,6 +314,25 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       setIsPlaying(false);
     }
   };
+
+
+  // Keyboard navigation
+  const handleKeyDown = React.useEffectEvent((e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        handleClose();
+      } else if (e.key === 'ArrowLeft') {
+        handlePrev();
+      } else if (e.key === 'ArrowRight') {
+        handleNext();
+      } else if (e.key === ' ' && !(e.target instanceof HTMLElement && e.target.closest('button, input, textarea, select, [contenteditable]')) && currentMedia?.type === 'video') {
+        e.preventDefault();
+        togglePlayPause();
+      }
+  });
+  useEffect(() => {
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = parseFloat(e.target.value);
@@ -323,7 +428,9 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   // Touch Pinch and Pan Handlers
   const handleTouchStart = (e: React.TouchEvent) => {
     bumpActivity();
+    setIsMobileMenuOpen(false);
     if (e.touches.length === 2) {
+      if (e.cancelable) e.preventDefault();
       const dist = Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
         e.touches[0].clientY - e.touches[1].clientY
@@ -339,6 +446,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         isPanning: false,
       };
     } else if (e.touches.length === 1 && zoomLevel > 1) {
+      if (e.cancelable) e.preventDefault();
       touchStateRef.current = {
         initialDist: 0,
         initialZoom: zoomLevel,
@@ -355,6 +463,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const handleTouchMove = (e: React.TouchEvent) => {
     bumpActivity();
     if (touchStateRef.current.isPinching && e.touches.length === 2) {
+      if (e.cancelable) e.preventDefault();
       const dist = Math.hypot(
         e.touches[0].clientX - e.touches[1].clientX,
         e.touches[0].clientY - e.touches[1].clientY
@@ -363,15 +472,19 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         const factor = dist / touchStateRef.current.initialDist;
         const newZoom = Math.min(Math.max(touchStateRef.current.initialZoom * factor, 1), 4);
         setZoomLevel(newZoom);
-        if (newZoom <= 1) setPanOffset({ x: 0, y: 0 });
+        if (newZoom <= 1) {
+          setPanOffset({ x: 0, y: 0 });
+        } else {
+          setPanOffset((prev) => clampPan(prev.x, prev.y, newZoom, rotation));
+        }
       }
     } else if (touchStateRef.current.isPanning && e.touches.length === 1 && zoomLevel > 1) {
+      if (e.cancelable) e.preventDefault();
       const deltaX = e.touches[0].clientX - touchStateRef.current.startX;
       const deltaY = e.touches[0].clientY - touchStateRef.current.startY;
-      setPanOffset({
-        x: touchStateRef.current.initialPanX + deltaX,
-        y: touchStateRef.current.initialPanY + deltaY,
-      });
+      const nextX = touchStateRef.current.initialPanX + deltaX;
+      const nextY = touchStateRef.current.initialPanY + deltaY;
+      setPanOffset(clampPan(nextX, nextY, zoomLevel, rotation));
     }
   };
 
@@ -397,10 +510,9 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     if (!mouseDragRef.current.isDragging || zoomLevel <= 1) return;
     const deltaX = e.clientX - mouseDragRef.current.startX;
     const deltaY = e.clientY - mouseDragRef.current.startY;
-    setPanOffset({
-      x: mouseDragRef.current.initialPanX + deltaX,
-      y: mouseDragRef.current.initialPanY + deltaY,
-    });
+    const nextX = mouseDragRef.current.initialPanX + deltaX;
+    const nextY = mouseDragRef.current.initialPanY + deltaY;
+    setPanOffset(clampPan(nextX, nextY, zoomLevel, rotation));
   };
 
   const handleMouseUp = () => {
@@ -446,92 +558,190 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       ref={stageContainerRef}
       onMouseMove={bumpActivity}
       onClick={bumpActivity}
-      className="fixed inset-0 z-[80] bg-black flex flex-col justify-between overflow-hidden select-none animate-in fade-in duration-200"
+      className="fixed inset-0 z-[160] bg-black flex flex-col justify-between overflow-hidden select-none animate-in fade-in duration-200"
     >
       {/* ── TOP HEADER BAR ── */}
       <div
-        className={`shrink-0 flex items-center justify-between text-white z-30 transition-opacity duration-300 pt-[calc(12px+env(safe-area-inset-top,0px))] px-3 sm:px-6 pb-3 bg-gradient-to-b from-black/80 via-black/40 to-transparent ${
+        className={`shrink-0 flex items-center justify-between text-white z-30 transition-opacity duration-300 pt-[calc(10px+env(safe-area-inset-top,0px))] px-2.5 sm:px-6 pb-2.5 bg-gradient-to-b from-black/85 via-black/45 to-transparent ${
           controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
-        <div className="flex items-center gap-2.5 min-w-0 pr-2">
+        {/* Left: Index badge, Filename & size */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 pr-1.5 sm:pr-2">
           {totalCount > 1 && (
-            <span className="font-numeric font-bold text-xs bg-white/20 px-2.5 py-1 rounded-full shrink-0">
-              {safeIndex + 1} / {totalCount}
+            <span className="font-numeric font-bold text-[11px] sm:text-xs bg-white/20 px-2 sm:px-2.5 py-0.5 sm:py-1 rounded-full shrink-0">
+              {safeIndex + 1}/{totalCount}
             </span>
           )}
-          <span className="font-ui text-xs sm:text-sm font-semibold truncate text-white/90">
+          <span className="font-ui text-xs sm:text-sm font-semibold truncate max-w-[90px] xs:max-w-[140px] sm:max-w-[320px] text-white/90">
             {currentMedia.fileName}
           </span>
-          <span className="hidden sm:inline font-numeric text-[11px] text-white/60 shrink-0">
+          <span className="hidden md:inline font-numeric text-[11px] text-white/60 shrink-0">
             ({formatFileSize(currentMedia.size)})
           </span>
         </div>
 
-        {/* Action Controls */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {!isVideo && (
-            <>
-              <button
-                type="button"
-                onClick={handleZoomOut}
-                disabled={zoomLevel <= 1}
-                aria-label="Zoom out"
-                className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <ZoomOut className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleZoomIn}
-                disabled={zoomLevel >= 4}
-                aria-label="Zoom in"
-                className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <ZoomIn className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={handleRotate}
-                aria-label="Rotate clockwise"
-                className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
-              >
-                <RotateCw className="w-4 h-4" />
-              </button>
-              {(zoomLevel > 1 || rotation !== 0) && (
+        {/* Right: Action Controls */}
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          {/* DESKTOP ACTIONS (hidden on mobile, visible on sm and up) */}
+          <div className="hidden sm:flex items-center gap-1.5 sm:gap-2">
+            {!isVideo && (
+              <>
                 <button
                   type="button"
-                  onClick={handleResetZoom}
-                  aria-label="Reset zoom and rotation"
-                  className="px-2.5 h-10 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-ui font-semibold text-white flex items-center justify-center cursor-pointer transition-colors"
+                  onClick={handleZoomOut}
+                  disabled={zoomLevel <= 1}
+                  aria-label="Zoom out"
+                  className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white flex items-center justify-center cursor-pointer transition-colors"
                 >
-                  Reset
+                  <ZoomOut className="w-4 h-4" />
                 </button>
-              )}
-            </>
-          )}
+                <button
+                  type="button"
+                  onClick={handleZoomIn}
+                  disabled={zoomLevel >= 4}
+                  aria-label="Zoom in"
+                  className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-40 text-white flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRotate}
+                  aria-label="Rotate clockwise"
+                  className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <RotateCw className="w-4 h-4" />
+                </button>
+                {(zoomLevel > 1 || rotation !== 0) && (
+                  <button
+                    type="button"
+                    onClick={handleResetZoom}
+                    aria-label="Reset zoom and rotation"
+                    className="px-2.5 h-10 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-ui font-semibold text-white flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    Reset
+                  </button>
+                )}
+              </>
+            )}
 
-          <button
-            type="button"
-            onClick={handleShare}
-            aria-label="Share media"
-            className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
-          >
-            <Share2 className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              onClick={handleShare}
+              aria-label="Share media"
+              className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* MOBILE OVERFLOW MENU (visible on mobile, hidden on sm and up) */}
+          <div className="relative sm:hidden">
+            <button
+              type="button"
+              onClick={() => {
+                bumpActivity();
+                setIsMobileMenuOpen((prev) => !prev);
+              }}
+              aria-label="More media options"
+              aria-haspopup="true"
+              aria-expanded={isMobileMenuOpen}
+              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-xl bg-white/10 active:bg-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <MoreVertical className="w-5 h-5" />
+            </button>
+
+            {/* Accessible Overflow Dropdown */}
+            {isMobileMenuOpen && (
+              <div
+                ref={mobileMenuRef}
+                className="absolute right-0 top-full mt-2 w-48 py-1.5 bg-stone-900/95 border border-white/20 backdrop-blur-md rounded-2xl shadow-2xl z-50 flex flex-col gap-0.5 animate-in fade-in zoom-in-95 duration-150"
+              >
+                {!isVideo && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleZoomIn();
+                        setIsMobileMenuOpen(false);
+                      }}
+                      disabled={zoomLevel >= 4}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-ui font-semibold text-white/90 hover:bg-white/15 disabled:opacity-40 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <ZoomIn className="w-4 h-4 text-white/80" />
+                      <span>Zoom In ({Math.round(zoomLevel * 100)}%)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleZoomOut();
+                        setIsMobileMenuOpen(false);
+                      }}
+                      disabled={zoomLevel <= 1}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-ui font-semibold text-white/90 hover:bg-white/15 disabled:opacity-40 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <ZoomOut className="w-4 h-4 text-white/80" />
+                      <span>Zoom Out</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleRotate();
+                        setIsMobileMenuOpen(false);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-ui font-semibold text-white/90 hover:bg-white/15 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <RotateCw className="w-4 h-4 text-white/80" />
+                      <span>Rotate 90°</span>
+                    </button>
+                    {(zoomLevel > 1 || rotation !== 0) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleResetZoom();
+                          setIsMobileMenuOpen(false);
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left text-xs font-ui font-semibold text-amber-300 hover:bg-white/15 flex items-center gap-2.5 cursor-pointer"
+                      >
+                        <RefreshCw className="w-4 h-4 text-amber-300" />
+                        <span>Reset Zoom & View</span>
+                      </button>
+                    )}
+                  </>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleShare();
+                    setIsMobileMenuOpen(false);
+                  }}
+                  className="w-full px-3.5 py-2.5 text-left text-xs font-ui font-semibold text-white/90 hover:bg-white/15 flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4 text-white/80" />
+                  <span>Share Link</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Download button (min 44x44px touch target on mobile) */}
           <button
             type="button"
             onClick={handleDownload}
             aria-label="Download media"
-            className="w-10 h-10 min-w-[40px] rounded-xl bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer transition-colors"
+            className="w-11 h-11 min-w-[44px] min-h-[44px] sm:w-10 sm:h-10 sm:min-w-[40px] sm:min-h-[40px] rounded-xl bg-white/10 hover:bg-white/20 active:bg-white/25 text-white flex items-center justify-center cursor-pointer transition-colors"
           >
             <Download className="w-4 h-4" />
           </button>
+
+          {/* Close button (always visible and unclipped, min 44x44px on mobile) */}
           <button
             type="button"
             onClick={handleClose}
             aria-label="Close viewer"
-            className="w-10 h-10 min-w-[40px] rounded-xl bg-white/20 hover:bg-white/30 text-white flex items-center justify-center cursor-pointer transition-colors ml-1"
+            className="w-11 h-11 min-w-[44px] min-h-[44px] sm:w-10 sm:h-10 sm:min-w-[40px] sm:min-h-[40px] rounded-xl bg-white/25 hover:bg-white/35 active:bg-white/40 text-white flex items-center justify-center cursor-pointer transition-colors ml-0.5 sm:ml-1 shrink-0"
           >
             <X className="w-5 h-5 stroke-[2.5]" />
           </button>
@@ -540,7 +750,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
 
       {/* ── MAIN MEDIA STAGE ── */}
       <div
-        className="relative flex-1 w-full h-full flex items-center justify-center overflow-hidden min-h-0"
+        className="relative flex-1 w-full h-full flex items-center justify-center overflow-hidden min-h-0 touch-none"
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
@@ -607,9 +817,13 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
               </div>
             ) : (
               <img
+                ref={imgRef}
                 src={currentMedia.url}
                 alt={currentMedia.fileName}
-                onLoad={() => setIsImageLoading(false)}
+                onLoad={() => {
+                  setIsImageLoading(false);
+                  setPanOffset((prev) => clampPan(prev.x, prev.y, zoomLevel, rotation));
+                }}
                 onError={() => {
                   setIsImageLoading(false);
                   setImageError(true);
@@ -618,7 +832,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                   transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoomLevel}) rotate(${rotation}deg)`,
                   cursor: zoomLevel > 1 ? 'grab' : 'default',
                 }}
-                className="max-h-[82vh] max-h-[82dvh] max-w-[96vw] object-contain transition-transform duration-75 select-none"
+                className="w-full h-full object-contain transition-transform duration-75 select-none"
                 draggable={false}
               />
             )}
@@ -676,7 +890,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                   setIsVideoBuffering(false);
                   setVideoError(true);
                 }}
-                className="max-h-[80vh] max-h-[80dvh] max-w-[96vw] object-contain select-none cursor-pointer"
+                className="w-full h-full object-contain select-none cursor-pointer"
               />
             )}
           </div>
@@ -793,4 +1007,5 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     </div>
   );
 };
+
 

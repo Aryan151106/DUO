@@ -12,10 +12,6 @@ export const AvLoadingScreen: React.FC<AvLoadingScreenProps> = ({
   const [progressIndex, setProgressIndex] = useState(0);
   const [statusText, setStatusText] = useState('SCOOPING… 0%');
   const [isOut, setIsOut] = useState(false);
-  const [sprinkles, setSprinkles] = useState<
-    Array<{ left: string; top: string; bg: string; rotate: number; delay: string }>
-  >([]);
-
   const audioCtxRef = useRef<AudioContext | null>(null);
 
   // Synthesize soft retro chime tones
@@ -48,8 +44,7 @@ export const AvLoadingScreen: React.FC<AvLoadingScreenProps> = ({
     [523, 659, 784, 1046].forEach((f, i) => playBeep(f, 0.15, 'triangle', 0.06, i * 0.09));
   };
 
-  // Generate 9 sprinkles
-  useEffect(() => {
+  const [sprinkles] = useState(() => {
     const sc = ['var(--a)', 'var(--b)', 'var(--c)', 'var(--d)'];
     const list = Array.from({ length: 9 }, (_, i) => ({
       left: `${18 + Math.random() * 64}%`,
@@ -58,38 +53,42 @@ export const AvLoadingScreen: React.FC<AvLoadingScreenProps> = ({
       rotate: Math.floor(Math.random() * 180),
       delay: `${2.1 + i * 0.07}s`,
     }));
-    setSprinkles(list);
-  }, []);
+    return list;
+  });
+
+  const onTick = React.useEffectEvent(playBeep);
+  const onWin = React.useEffectEvent(playWin);
+  const finish = React.useEffectEvent(() => onComplete?.());
 
   // 12-step scooping progress sequence
   useEffect(() => {
     const totalBlocks = 12;
     let n = 0;
+    let exitTimer: number | undefined;
+    let finishTimer: number | undefined;
 
     const interval = setInterval(() => {
       n++;
       setProgressIndex(n);
 
       if (n < totalBlocks) {
-        playBeep(300 + n * 60, 0.08, 'square', 0.04);
+        onTick(300 + n * 60, 0.08, 'square', 0.04);
         const pct = Math.round((n / totalBlocks) * 100);
         const prefix = n < 5 ? 'SCOOPING… ' : n < 10 ? 'ADDING SPRINKLES… ' : 'ALMOST… ';
         setStatusText(`${prefix}${pct}%`);
       } else {
         clearInterval(interval);
         setStatusText('ENJOY! 🍦');
-        playWin();
+        onWin();
 
-        setTimeout(() => {
+        exitTimer = window.setTimeout(() => {
           setIsOut(true);
-          setTimeout(() => {
-            onComplete?.();
-          }, 800);
+          finishTimer = window.setTimeout(finish, 800);
         }, 500);
       }
     }, 180);
 
-    return () => clearInterval(interval);
+    return () => { clearInterval(interval); clearTimeout(exitTimer); clearTimeout(finishTimer); };
   }, []);
 
   return (

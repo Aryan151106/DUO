@@ -1,3 +1,4 @@
+import { afterQuietHours, nextOccurrence, wallTime } from '../../functions/src/taskSchedule';
 /**
  * Task Reminders & Partner Notification Engine for Duo.
  * Supports relative offsets, custom times, Quiet Hours, Snooze 10m,
@@ -34,6 +35,7 @@ export interface ActiveTaskBanner {
 
 interface TaskReminderStore {
   activeBanner: ActiveTaskBanner | null;
+  pending: ActiveTaskBanner[];
   dismissBanner: () => void;
   triggerBanner: (banner: ActiveTaskBanner) => void;
   // Nudge cooldowns (10 min cooldown per task)
@@ -43,8 +45,10 @@ interface TaskReminderStore {
 
 export const useTaskReminderStore = create<TaskReminderStore>((set) => ({
   activeBanner: null,
-  dismissBanner: () => set({ activeBanner: null }),
-  triggerBanner: (banner) => set({ activeBanner: banner }),
+  pending: [],
+  dismissBanner: () => set(({ pending }) => ({ activeBanner: pending[0] ?? null, pending: pending.slice(1) })),
+  triggerBanner: (banner) => set(({ activeBanner, pending }) =>
+    activeBanner ? { pending: [...pending, banner] } : { activeBanner: banner }),
   lastNudgeTimes: {},
   recordNudge: (taskId) =>
     set((state) => ({
@@ -74,7 +78,8 @@ export function buildTaskReminders(
   targetUserId: string,
   alsoRemindCreator?: boolean,
   personalMessage?: string,
-  customTimeString?: string
+  customTimeString?: string,
+  zone = Intl.DateTimeFormat().resolvedOptions().timeZone
 ): TaskReminder[] {
   const result: TaskReminder[] = [];
 
@@ -83,8 +88,7 @@ export function buildTaskReminders(
 
     if (!startAt) {
       // For tasks without start time ("Anytime"), schedule relative to custom time or 9:00 AM on taskDate
-      const baseTime = customTimeString ? `${taskDate}T${customTimeString}:00` : `${taskDate}T09:00:00`;
-      remindAtDate = new Date(new Date(baseTime).getTime() - minutes * 60000);
+      remindAtDate = new Date(wallTime(taskDate, '09:00', zone) - minutes * 60000);
     } else {
       remindAtDate = new Date(new Date(startAt).getTime() - minutes * 60000);
     }
@@ -103,7 +107,7 @@ export function buildTaskReminders(
 
   // If a custom reminder time was provided
   if (customTimeString && !minutesList.includes(-1)) {
-    const customDate = new Date(`${taskDate}T${customTimeString}:00`);
+    const customDate = new Date(wallTime(taskDate, customTimeString, zone));
     result.push({
       id: `taskrem-custom-${Date.now()}`,
       minutesBefore: -1,
@@ -124,10 +128,30 @@ export function buildTaskReminders(
 /**
  * Deduplication cache of fired reminders in this session
  */
+const deferred = new Set<string>();
 const sentTaskReminderIds = new Set<string>();
 
+/** A free-plan system notification is created by the running app, not by a cloud scheduler. */
+export async function showLocalTaskNotification(title: string, body: string, tag: string) {
+  if (typeof window === 'undefined' || typeof Notification === 'undefined' ||
+      Notification.permission !== 'granted') return;
+  const options = { body, tag, icon: '/pwa-192x192.png', badge: '/logo.svg' };
+  try {
+    const registration = typeof navigator !== 'undefined' && navigator.serviceWorker?.controller
+      ? await navigator.serviceWorker.getRegistration()
+      : undefined;
+    if (registration?.active) {
+      await registration.showNotification(title, options);
+    } else {
+      new Notification(title, options);
+    }
+  } catch (error) {
+    console.warn('Could not show the device task notification:', error);
+  }
+}
+
 /**
- * Checks all pending task reminders and fires push/banner notifications.
+ * Checks reminders and shows banners and local notifications while DUO is running.
  */
 export function checkAndFireDueTaskReminders(
   tasks: TaskItem[],
@@ -146,25 +170,21 @@ export function checkAndFireDueTaskReminders(
     // Never remind for completed or deleted tasks
     if (task.status === 'done' || task.deleted_at || !task.reminders) continue;
 
-    // Check if task is snoozed
-    if (task.snoozedUntil && new Date(task.snoozedUntil).getTime() > nowMs) {
-      continue;
-    }
-
     let modified = false;
 
     for (const reminder of task.reminders) {
-      if (reminder.sent || sentTaskReminderIds.has(reminder.id)) continue;
-
-      const remindAtMs = new Date(reminder.remindAt).getTime();
-
-      // If reminder time has arrived
-      if (remindAtMs <= nowMs && nowMs - remindAtMs < 10 * 60 * 1000) {
-        // Quiet Hours check: non-urgent reminders wait until quiet hours end
-        if (isQuiet && task.priority !== 'urgent') {
-          continue;
-        }
-
+      const snooze = task.reminderSnoozes?.[currentUserId]?.[reminder.id] ?? reminder.snoozedUntil;
+      const due = snooze ?? reminder.remindAt;
+      const occurrence = JSON.stringify([task.couple_id, task.id, currentUserId, reminder.id, due]);
+      if ((!snooze && reminder.sent) || sentTaskReminderIds.has(occurrence)) continue;
+      const remindAtMs = Date.parse(due);
+      if (!Number.isFinite(remindAtMs)) continue;
+      const eligibleAt = task.priority === 'urgent' ? remindAtMs
+        : afterQuietHours(remindAtMs, userTimezone, quietHoursStart, quietHoursEnd);
+      if (remindAtMs <= nowMs &&
+          (nowMs - remindAtMs < 600000 ||
+           (eligibleAt <= nowMs && nowMs - eligibleAt < 600000) ||
+           deferred.has(occurrence))) {
         // Target check: is this reminder for the current user?
         const isTarget =
           reminder.targetUserId === currentUserId ||
@@ -173,8 +193,12 @@ export function checkAndFireDueTaskReminders(
 
         if (!isTarget) continue;
 
-        // Mark as sent immediately to avoid duplicate triggers
-        sentTaskReminderIds.add(reminder.id);
+        if (isQuiet && task.priority !== 'urgent') {
+          deferred.add(occurrence);
+          continue;
+        }
+        deferred.delete(occurrence);
+        sentTaskReminderIds.add(occurrence);
         reminder.sent = true;
         reminder.status = 'sent';
         modified = true;
@@ -189,11 +213,6 @@ export function checkAndFireDueTaskReminders(
 
         const senderDisplayName =
           task.created_by === currentUserId ? 'You' : partnerName;
-
-        const title = `Task for you from ${senderDisplayName}`;
-        const body = reminder.personalMessage
-          ? `${task.title} • ${reminder.personalMessage} (${timeText})`
-          : `${task.title} • ${timeText}`;
 
         // 1. Play chime if audio is supported
         if (typeof window !== 'undefined' && (typeof AudioContext !== 'undefined' || typeof (window as any).webkitAudioContext !== 'undefined')) {
@@ -215,35 +234,11 @@ export function checkAndFireDueTaskReminders(
           priority: task.priority,
         });
 
-        // 3. System Web Push / Service Worker notification with actions
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-          try {
-            if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
-              navigator.serviceWorker.ready.then((reg) => {
-                reg.showNotification(title, {
-                  body,
-                  icon: '/pwa-192x192.png',
-                  badge: '/logo.svg',
-                  tag: `task-${task.id}`,
-                  renotify: true,
-                  data: { taskId: task.id, type: 'task_reminder' },
-                  actions: [
-                    { action: 'done', title: 'Done ✓' },
-                    { action: 'snooze', title: 'Snooze 10m' },
-                  ],
-                } as NotificationOptions & { renotify?: boolean; actions?: Array<{ action: string; title: string }> });
-              });
-            } else {
-              new Notification(title, {
-                body,
-                icon: '/logo.svg',
-                tag: `task-${task.id}`,
-              });
-            }
-          } catch (e) {
-            console.warn('Native notification failed:', e);
-          }
-        }
+        void showLocalTaskNotification(
+          `Task from ${senderDisplayName}`,
+          reminder.personalMessage ? `${task.title} • ${reminder.personalMessage}` : task.title,
+          occurrence,
+        );
       }
     }
 
@@ -251,4 +246,26 @@ export function checkAndFireDueTaskReminders(
       onTaskUpdated(task);
     }
   }
+}
+
+// Demo data has no backend trigger. Use the same schedule as the worker and
+// record the successor on the source so deleted occurrences never regenerate.
+export function advanceDemoTasks(tasks: TaskItem[], now: number): TaskItem[] {
+  const nextTasks: TaskItem[] = [];
+  const updated = tasks.map(task => {
+    if (!task.repeatRule || task.repeatRule === 'once' || task.deleted_at) return task;
+    const next = nextOccurrence({
+      ...task, taskDate: task.task_date, createdBy: task.created_by, assignedTo: task.assigned_to,
+    }, task.id, now);
+    if (!next || next.readyAt > now) return task;
+    if (!tasks.some(item => item.id === next.id)) nextTasks.push({
+      ...task, id: next.id, seriesId: next.seriesId, task_date: next.taskDate,
+      startAt: next.startAt, status: 'todo', completed_at: null, completed_by: null,
+      lastNudgedAt: null, reminderSnoozes: {}, snoozedUntil: null,
+      reminders: next.reminders.map(r => ({ ...r, status: 'scheduled' as const })),
+      updated_at: new Date(now).toISOString(),
+    });
+    return { ...task, nextOccurrenceId: next.id };
+  });
+  return updated.some((task, index) => task !== tasks[index]) ? [...nextTasks, ...updated] : tasks;
 }

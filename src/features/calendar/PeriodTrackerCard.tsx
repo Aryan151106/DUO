@@ -1,3 +1,4 @@
+import { useMinuteNow } from '../../lib/useNow';
 import React, { useMemo, useState } from 'react';
 import { addDays, format, parseISO, differenceInDays } from 'date-fns';
 import { CalendarHeart, Check, Droplets, Heart } from 'lucide-react';
@@ -28,10 +29,11 @@ export const PeriodTrackerCard: React.FC<PeriodTrackerCardProps> = ({
   }, [tracker]);
 
   // Compute current cycle day and phase
+  const now = useMinuteNow();
   const cycleInfo = useMemo(() => {
     if (!tracker?.lastPeriodDate) return null;
     const lastStart = parseISO(tracker.lastPeriodDate);
-    const day = differenceInDays(new Date(), lastStart) + 1;
+    const day = differenceInDays(now, lastStart) + 1;
     const cycle = tracker.cycleLength || 28;
     const flow = tracker.periodLength || 5;
 
@@ -52,7 +54,7 @@ export const PeriodTrackerCard: React.FC<PeriodTrackerCardProps> = ({
     }
 
     return { day, phase, emoji };
-  }, [tracker]);
+  }, [tracker, now]);
 
   const latestLog = tracker?.logs && tracker.logs.length > 0 ? tracker.logs[0] : null;
 

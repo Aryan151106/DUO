@@ -23,7 +23,6 @@ export const TicTacToeBoard: React.FC<TicTacToeBoardProps> = ({
   rematchRequested,
 }) => {
   const [moving, setMoving] = useState(false);
-  const [boardFlipped, setBoardFlipped] = useState(false);
   const state = session.state as TicTacToeState;
   const board = state.board || Array(9).fill(null);
   const winningLine = state.winningLine || [];
@@ -38,9 +37,7 @@ export const TicTacToeBoard: React.FC<TicTacToeBoardProps> = ({
     if (!isFinished) return;
     if (result?.outcome === 'draw') {
       sfx('sad');
-      setBoardFlipped(true);
-      const timer = setTimeout(() => setBoardFlipped(false), 1100);
-      return () => clearTimeout(timer);
+
     } else if (result?.winnerPlayerId) {
       sfx('win');
     }
@@ -77,13 +74,13 @@ export const TicTacToeBoard: React.FC<TicTacToeBoardProps> = ({
             </span>
           </div>
         ) : (
-          <div className="inline-flex flex-col items-center gap-1 px-4 sm:px-5 py-2 sm:py-3 bg-[var(--arcade-c)] border-[3px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)]">
+          <div className="inline-flex flex-col items-center gap-1 px-4 sm:px-5 py-2 sm:py-3 bg-[var(--arcade-c)] text-[#2b2140] border-[3px] border-[var(--arcade-ink)] rounded-2xl shadow-[4px_4px_0_var(--arcade-ink)]">
             <span className="text-xl sm:text-2xl font-black">
               {result?.outcome === 'draw'
                 ? '🤝 It’s a Draw!'
                 : `🎉 ${result?.winnerName || 'Winner'} Wins!`}
             </span>
-            <span className="text-xs font-semibold text-[var(--arcade-ink)] opacity-80">
+            <span className="text-xs font-semibold text-[#2b2140]/80">
               {session.mode === 'local' ? 'Local Pass-and-Play Match' : 'Online Duo Match'}
             </span>
           </div>
@@ -91,7 +88,7 @@ export const TicTacToeBoard: React.FC<TicTacToeBoardProps> = ({
       </div>
 
       {/* 3x3 Grid - Maximized & Proportionate on Desktop and Mobile */}
-      <div className={`grid grid-cols-3 gap-2 sm:gap-3.5 p-1.5 sm:p-4 bg-[var(--arcade-card)] border-[3px] sm:border-[4px] border-[var(--arcade-ink)] rounded-2xl sm:rounded-3xl shadow-[4px_4px_0_var(--arcade-ink)] sm:shadow-[6px_6px_0_var(--arcade-ink)] w-full aspect-square max-w-[500px] min-w-0 ${boardFlipped ? 'arcade-flip' : ''}`}>
+      <div className={`grid grid-cols-3 gap-2 sm:gap-3.5 p-1.5 sm:p-4 bg-[var(--arcade-card)] border-[3px] sm:border-[4px] border-[var(--arcade-ink)] rounded-2xl sm:rounded-3xl shadow-[4px_4px_0_var(--arcade-ink)] sm:shadow-[6px_6px_0_var(--arcade-ink)] w-full aspect-square max-w-[500px] min-w-0 ${isFinished && result?.outcome === 'draw' ? 'arcade-flip' : ''}`}>
         {board.map((cell, idx) => {
           const isWinningCell = winningLine.includes(idx);
           const cellColor =

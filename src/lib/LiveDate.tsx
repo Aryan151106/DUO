@@ -19,7 +19,7 @@ export const LiveDate: React.FC<LiveDateProps> = ({
       try {
         Intl.DateTimeFormat(undefined, { timeZone }).format(now);
         return timeZone;
-      } catch (e) {
+      } catch {
         console.warn(`Invalid timezone: ${timeZone}`);
       }
     }
@@ -46,7 +46,7 @@ export const LiveDate: React.FC<LiveDateProps> = ({
         month: 'long',
         year: 'numeric',
       }).format(now);
-    } catch (e) {
+    } catch {
       return now.toLocaleDateString();
     }
   }, [now, resolvedTz, variant]);

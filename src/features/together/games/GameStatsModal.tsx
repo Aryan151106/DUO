@@ -24,8 +24,8 @@ export const GameStatsModal: React.FC<GameStatsModalProps> = ({ isOpen, onClose 
 
   const [activeTab, setActiveTab] = useState<'online' | 'local'>('online');
   const [onlineStats, setOnlineStats] = useState<Record<string, GameStats>>({});
-  const [localStats, setLocalStats] = useState<Record<string, GameStats>>({});
-  const [localHistory, setLocalHistory] = useState<MatchHistoryItem[]>([]);
+  const localStats = React.useMemo(() => isOpen ? getAllLocalStats() : {}, [isOpen]);
+  const localHistory = React.useMemo<MatchHistoryItem[]>(() => isOpen ? getLocalMatchHistory() : [], [isOpen]);
 
   // Load online stats from Firestore
   useEffect(() => {
@@ -50,14 +50,6 @@ export const GameStatsModal: React.FC<GameStatsModalProps> = ({ isOpen, onClose 
 
     return () => unsub();
   }, [coupleId, myUid]);
-
-  // Load local stats from device storage
-  useEffect(() => {
-    if (isOpen) {
-      setLocalStats(getAllLocalStats());
-      setLocalHistory(getLocalMatchHistory());
-    }
-  }, [isOpen]);
 
   if (!isOpen) return null;
 

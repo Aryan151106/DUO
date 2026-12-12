@@ -9,6 +9,7 @@ import { useMediaRoomStore, type ActiveRoomInfo } from '../../lib/mediaRoomStore
 export interface LiveKitMediaRoomProps {
   serverUrl: string;
   token: string;
+  roomId?: string;
   roomName: string;
   displayName: string;
   type: 'study' | 'movie';
@@ -25,6 +26,7 @@ export interface LiveKitMediaRoomProps {
 export const LiveKitMediaRoom: React.FC<LiveKitMediaRoomProps> = ({
   serverUrl,
   token,
+  roomId,
   roomName,
   displayName,
   type,
@@ -39,7 +41,6 @@ export const LiveKitMediaRoom: React.FC<LiveKitMediaRoomProps> = ({
 }) => {
   const {
     room,
-    activeRoomInfo,
     connectionState,
     isMicEnabled,
     isCamEnabled,
@@ -84,15 +85,27 @@ export const LiveKitMediaRoom: React.FC<LiveKitMediaRoomProps> = ({
   const [showDiagnosticsModal, setShowDiagnosticsModal] = useState(false);
 
   // 1. Persistent Room Join / Sync Lifecycle
-  // If not yet connected to this room, initiate join through mediaRoomStore
+  const hasLeftRef = useRef(false);
+  const hasInitiatedJoinRef = useRef(false);
+
   useEffect(() => {
-    if (!serverUrl || !token) {
-      setErrorMsg('Missing LiveKit connection credentials.');
+    if (!serverUrl || !token || hasLeftRef.current) {
+      if (!serverUrl || !token) {
+        setErrorMsg('Missing LiveKit connection credentials.');
+      }
+      return;
+    }
+
+    const targetRoomId = roomId || roomName;
+
+    // Guard against explicit leave
+    const explicitlyLeft = useMediaRoomStore.getState().explicitlyLeftRoomIds;
+    if (explicitlyLeft.includes(targetRoomId) || explicitlyLeft.includes(roomName)) {
       return;
     }
 
     const roomInfo: ActiveRoomInfo = {
-      roomId: roomName,
+      roomId: targetRoomId,
       roomName,
       serverUrl,
       token,
@@ -101,14 +114,21 @@ export const LiveKitMediaRoom: React.FC<LiveKitMediaRoomProps> = ({
     };
 
     // If already connected or connecting to this room, do not reconnect
-    if (activeRoomInfo?.roomId === roomName && room) {
+    const currentActive = useMediaRoomStore.getState().activeRoomInfo;
+    const currentRoom = useMediaRoomStore.getState().room;
+    if ((currentActive?.roomId === targetRoomId || currentActive?.roomName === roomName) && currentRoom) {
       return;
     }
 
+    if (hasInitiatedJoinRef.current) {
+      return;
+    }
+
+    hasInitiatedJoinRef.current = true;
     joinRoom(roomInfo, { enableCam: type === 'study' }).catch((err) => {
       onError?.(err);
     });
-  }, [serverUrl, token, roomName, type, displayName, activeRoomInfo?.roomId, room, joinRoom, onError, setErrorMsg]);
+  }, [serverUrl, token, roomId, roomName, type, displayName, joinRoom, onError, setErrorMsg]);
 
   // 2. Track Attachment to Local Video Element
   useEffect(() => {
@@ -245,8 +265,12 @@ export const LiveKitMediaRoom: React.FC<LiveKitMediaRoomProps> = ({
 
   // 7. Handle Explicit Leave
   const handleLeave = async () => {
-    await leaveRoom(true);
+    hasLeftRef.current = true;
+    const targetRoomId = roomId || roomName;
+    useMediaRoomStore.getState().markExplicitlyLeft(targetRoomId);
+    useMediaRoomStore.getState().markExplicitlyLeft(roomName);
     onLeave?.();
+    await leaveRoom(true, targetRoomId);
   };
 
   const isConnecting =

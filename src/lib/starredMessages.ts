@@ -1,3 +1,4 @@
+import { useScopeChange } from './useScopeChange';
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import {
   collection,
@@ -112,7 +113,7 @@ export async function toggleStarMessage(
 
     // Clean undefined fields
     const sanitized = Object.fromEntries(
-      Object.entries(starData).filter(([_, v]) => v !== undefined)
+      Object.entries(starData).filter(([, v]) => v !== undefined)
     );
 
     // Using deterministic starDocId: check if already exists to delete, or setDoc
@@ -151,8 +152,13 @@ export function useStarredMessages(
   userId: string | null,
   isDemo: boolean = false
 ) {
-  const [starredList, setStarredList] = useState<StarredMessage[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const local = isDemo || !coupleId || coupleId.startsWith('demo');
+  const [starredList, setStarredList] = useState<StarredMessage[]>(() => userId && local ? getDemoStars(userId) : []);
+  const [loading, setLoading] = useState(Boolean(userId && !local));
+  if (useScopeChange(JSON.stringify([coupleId, userId, local]))) {
+    setStarredList(userId && local ? getDemoStars(userId) : []);
+    setLoading(Boolean(userId && !local));
+  }
 
   // In-memory set of starred message IDs for O(1) checks in chat bubble rendering
   const starredMessageIds = useMemo(() => {
@@ -160,16 +166,8 @@ export function useStarredMessages(
   }, [starredList]);
 
   useEffect(() => {
-    if (!userId) {
-      setStarredList([]);
-      setLoading(false);
-      return;
-    }
-
+    if (!userId) return;
     if (isDemo || !coupleId || coupleId.startsWith('demo')) {
-      setStarredList(getDemoStars(userId));
-      setLoading(false);
-
       const handleStorage = () => {
         setStarredList(getDemoStars(userId));
       };
@@ -177,7 +175,6 @@ export function useStarredMessages(
       return () => window.removeEventListener('storage', handleStorage);
     }
 
-    setLoading(true);
     const q = query(
       collection(db, 'couples', coupleId, 'starredMessages'),
       where('userId', '==', userId),

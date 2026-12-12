@@ -3,6 +3,7 @@ import { GoogleIcon } from '../../components/GoogleIcon';
 import {
   createTogetherRoom,
   joinTogetherRoom,
+  leaveTogetherRoom,
   endTogetherRoom,
   useActiveTogetherRoom,
   useTogetherRoomDoc,
@@ -11,6 +12,7 @@ import {
 import { useAuthStore } from '../../lib/store';
 import { soundManager, soundEffects } from '../../lib/sound';
 import { useMediaRoomStore } from '../../lib/mediaRoomStore';
+import { endActivitySession } from '../../lib/activitySessions';
 const LiveKitMediaRoom = React.lazy(() =>
   import('./LiveKitMediaRoom').then((m) => ({ default: m.LiveKitMediaRoom }))
 );
@@ -43,8 +45,8 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
   const {
     activeRoomInfo: persistentRoomInfo,
     room: persistentRoom,
-    explicitlyLeftRoomIds,
     clearExplicitlyLeft,
+    markExplicitlyLeft,
   } = useMediaRoomStore();
 
   // 2. Real-time Socket.IO room coordination
@@ -106,26 +108,24 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
   const joinedRoomIdRef = useRef<string | null>(null);
   const inFlightJoinRef = useRef<boolean>(false);
 
-  // Seamlessly restore view if mediaRoomStore already has this room active (e.g. returning after navigating around app)
-  useEffect(() => {
-    if (
-      persistentRoom &&
-      persistentRoomInfo &&
-      persistentRoomInfo.type === 'study' &&
-      (!currentRoom || persistentRoomInfo.roomId === currentRoom.roomId) &&
-      !isJoined
-    ) {
-      joinedRoomIdRef.current = persistentRoomInfo.roomId;
+  // The room store may restore the connection after this view mounts.
+  const restoredRoom = persistentRoom && persistentRoomInfo?.type === 'study' &&
+    (!currentRoom || persistentRoomInfo.roomId === currentRoom.roomId) ? persistentRoomInfo : null;
+  const [lastRestored, setLastRestored] = useState<string | undefined>();
+  if (lastRestored !== restoredRoom?.roomId) {
+    setLastRestored(restoredRoom?.roomId);
+    if (restoredRoom && !isJoined) {
       setLivekitData({
-        serverUrl: persistentRoomInfo.serverUrl,
-        token: persistentRoomInfo.token,
-        roomName: persistentRoomInfo.roomName,
-        displayName: persistentRoomInfo.displayName,
+        serverUrl: restoredRoom.serverUrl, token: restoredRoom.token,
+        roomName: restoredRoom.roomName, displayName: restoredRoom.displayName,
       });
       setCallType('livekit');
       setIsJoined(true);
     }
-  }, [persistentRoom, persistentRoomInfo, currentRoom?.roomId, isJoined]);
+  }
+  useEffect(() => {
+    if (restoredRoom && isJoined) joinedRoomIdRef.current = restoredRoom.roomId;
+  }, [restoredRoom, isJoined]);
 
   const handleJoinRoom = async (roomIdToJoin?: string) => {
     const targetRoomId = roomIdToJoin || currentRoom?.roomId;
@@ -134,6 +134,9 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
     }
 
     clearExplicitlyLeft(targetRoomId);
+    if (currentRoom?.roomName) {
+      clearExplicitlyLeft(currentRoom.roomName);
+    }
     inFlightJoinRef.current = true;
     setIsJoining(true);
     try {
@@ -157,21 +160,6 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
       inFlightJoinRef.current = false;
     }
   };
-
-  // Auto-join active room if open, unless explicitly left by user
-  useEffect(() => {
-    if (
-      currentRoom &&
-      currentRoom.status !== 'ended' &&
-      !isJoined &&
-      !isJoining &&
-      !inFlightJoinRef.current &&
-      joinedRoomIdRef.current !== currentRoom.roomId &&
-      !explicitlyLeftRoomIds.includes(currentRoom.roomId)
-    ) {
-      handleJoinRoom(currentRoom.roomId);
-    }
-  }, [currentRoom?.roomId, currentRoom?.status, isJoined, isJoining, explicitlyLeftRoomIds]);
 
   // Trigger celebratory confetti when timer hits 0
   const hasTriggeredCompleteRef = useRef(false);
@@ -257,13 +245,20 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
   const handleLeaveRoom = () => {
     soundManager.playPing();
     const leavingId = currentRoom?.roomId || joinedRoomIdRef.current;
+    if (leavingId) {
+      markExplicitlyLeft(leavingId);
+    }
+    if (currentRoom?.roomName) {
+      markExplicitlyLeft(currentRoom.roomName);
+    }
     joinedRoomIdRef.current = null;
     inFlightJoinRef.current = false;
     setIsJoined(false);
     setLivekitData(null);
     stopAmbientSound();
     if (leavingId) {
-      useMediaRoomStore.getState().leaveRoom(true);
+      leaveTogetherRoom(leavingId).catch(() => {});
+      useMediaRoomStore.getState().leaveRoom(true, leavingId);
     }
   };
 
@@ -271,10 +266,13 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
   const handleEndSession = async () => {
     soundEffects.playPop();
     const endingId = activeRoomId || currentRoom?.roomId || joinedRoomIdRef.current;
+    handleLeaveRoom();
     if (endingId) {
       await endTogetherRoom(endingId);
     }
-    handleLeaveRoom();
+    if (couple?.id && endingId) {
+      endActivitySession(couple.id, endingId).catch(() => {});
+    }
     onSessionEnded?.();
   };
 
@@ -288,18 +286,7 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
       audioContextRef.current = ctx;
 
       // Generate pink/white noise buffer for rain & waves
-      const bufferSize = ctx.sampleRate * 2;
-      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      let b0 = 0, b1 = 0, b2 = 0;
-      for (let i = 0; i < bufferSize; i++) {
-        const white = Math.random() * 2 - 1;
-        b0 = 0.99886 * b0 + white * 0.0555179;
-        b1 = 0.99332 * b1 + white * 0.0750759;
-        b2 = 0.96900 * b2 + white * 0.1538520;
-        data[i] = (b0 + b1 + b2) * 0.1;
-      }
-
+      const buffer = rainBuffer(ctx);
       const noise = ctx.createBufferSource();
       noise.buffer = buffer;
       noise.loop = true;
@@ -335,7 +322,7 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
     if (audioContextRef.current) {
       try {
         audioContextRef.current.close();
-      } catch (e) {}
+      } catch {}
       audioContextRef.current = null;
       noiseNodeRef.current = null;
     }
@@ -348,7 +335,7 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
     const isFromPartner = currentRoom.hostUid !== currentUser.id;
 
     return (
-      <div className="w-full max-w-2xl mx-auto bg-[var(--surface)] border-3 border-[var(--border)] rounded-3xl p-6 sm:p-8 shadow-[0_4px_0_var(--shadow-color)] relative overflow-hidden space-y-6 animate-in fade-in duration-300">
+      <div className="w-full max-w-2xl mx-auto bg-[var(--surface)] border-3 border-[var(--border)] rounded-3xl p-4 sm:p-8 shadow-[0_4px_0_var(--shadow-color)] relative overflow-hidden space-y-6 animate-in fade-in duration-300">
         <div className="absolute top-0 left-0 right-0 h-2 bg-indigo-500" />
 
         <div className="flex items-center gap-4">
@@ -362,7 +349,7 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
                 <span>Live Focus Space</span>
               </span>
             </div>
-            <h3 className="font-chunky text-2xl font-bold text-[var(--text)] mt-1">
+            <h3 className="font-chunky text-xl sm:text-2xl font-bold text-[var(--text)] mt-1">
               {isFromPartner ? `${hostName} is studying right now!` : 'Your Study Space is Live!'}
             </h3>
             <p className="font-ui text-xs text-[var(--text-muted)] mt-0.5">
@@ -384,15 +371,27 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => handleJoinRoom(currentRoom.roomId)}
-          disabled={isJoining}
-          className="w-full py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-chunky font-bold text-base border-2 border-[var(--border)] shadow-[0_4px_0_var(--shadow-color)] active:translate-y-1 active:shadow-none transition-all cursor-pointer flex items-center justify-center gap-2"
-        >
-          <GoogleIcon name="auto_awesome" size={20} filled className="animate-pulse" />
-          <span>{isJoining ? 'Connecting to Room…' : isFromPartner ? `Join ${hostName}'s Study Room 🎧` : 'Enter Study Room 🚪'}</span>
-        </button>
+        <div className="flex flex-col sm:flex-row gap-3">
+          <button
+            type="button"
+            onClick={() => handleJoinRoom(currentRoom.roomId)}
+            disabled={isJoining}
+            className="flex-1 py-4 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-chunky font-bold text-base border-2 border-[var(--border)] shadow-[0_4px_0_var(--shadow-color)] active:translate-y-1 active:shadow-none transition-all cursor-pointer flex items-center justify-center gap-2"
+          >
+            <GoogleIcon name="auto_awesome" size={20} filled className="animate-pulse" />
+            <span>{isJoining ? 'Connecting to Room…' : isFromPartner ? `Join ${hostName}'s Study Room 🎧` : 'Enter Study Room 🚪'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleEndSession}
+            className="px-5 py-4 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 font-ui font-bold text-sm border-2 border-rose-500/30 transition-all cursor-pointer flex items-center justify-center gap-2"
+            title="End study session for both partners"
+          >
+            <GoogleIcon name="logout" size={18} />
+            <span>End Session</span>
+          </button>
+        </div>
       </div>
     );
   }
@@ -405,7 +404,7 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
 
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-500 border-2 border-[var(--border)] flex items-center justify-center p-2.5">
+            <div className="shrink-0 w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-500 border-2 border-[var(--border)] flex items-center justify-center p-2.5">
               <GoogleIcon name="menu_book" size={24} />
             </div>
             <div>
@@ -434,11 +433,11 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
               value={taskNameInput}
               onChange={(e) => setTaskNameInput(e.target.value)}
               placeholder="e.g. Preparing for exams, reading, creative writing"
-              className="w-full px-4 py-3 rounded-2xl bg-[var(--surface-2)] border-2 border-[var(--border)] text-[var(--text)] font-romantic text-lg focus:outline-none focus:border-indigo-500 transition-colors"
+              className="w-full px-4 py-3 rounded-2xl bg-[var(--surface-2)] border-2 border-[var(--border)] text-[var(--text)] font-ui text-base sm:text-lg focus:outline-none focus:border-indigo-500 transition-colors"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:gap-4">
+          <div className="grid grid-cols-1 min-[440px]:grid-cols-2 gap-3 sm:gap-4">
             <div>
               <label className="block font-ui text-xs font-bold text-[var(--text)] uppercase tracking-wider mb-2">
                 Focus Time
@@ -516,6 +515,7 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
                 <LiveKitMediaRoom
                   serverUrl={livekitData.serverUrl}
                   token={livekitData.token}
+                  roomId={currentRoom?.roomId}
                   roomName={livekitData.roomName}
                   displayName={livekitData.displayName}
                   type="study"
@@ -832,3 +832,19 @@ export const StudySpaceView: React.FC<StudySpaceViewProps> = ({
     </div>
   );
 };
+
+function rainBuffer(ctx: AudioContext) {
+  const bufferSize = ctx.sampleRate * 2;
+  const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  let b0 = 0, b1 = 0, b2 = 0;
+  for (let i = 0; i < bufferSize; i++) {
+    const white = Math.random() * 2 - 1;
+    b0 = 0.99886 * b0 + white * 0.0555179;
+    b1 = 0.99332 * b1 + white * 0.0750759;
+    b2 = 0.96900 * b2 + white * 0.1538520;
+    data[i] = (b0 + b1 + b2) * 0.1;
+  }
+
+  return buffer;
+}

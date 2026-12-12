@@ -63,6 +63,10 @@ export function validateAttachmentFile(file: File): { valid: boolean; error?: st
 
   const type = getAttachmentType(file);
 
+  if (type === 'image' && file.size > MAX_IMAGE_SIZE_BYTES) {
+    return { valid: false, error: 'Choose an image up to 25 MB.' };
+  }
+
   if (type === 'video' && file.size > MAX_VIDEO_SIZE_BYTES) {
     return {
       valid: false,
@@ -284,6 +288,41 @@ export function formatFileSize(bytes: number): string {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
 
+export interface UploadAttachmentOptions {
+  localOnly?: boolean;
+  originalQuality?: boolean;
+  onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  inactivityTimeoutMs?: number;
+}
+
+/**
+ * Format Storage error codes to user-friendly, actionable messages.
+ */
+export function getFriendlyStorageErrorMessage(err: any): string {
+  if (!err) return 'Upload failed. Please try again.';
+  const code = err.code || '';
+  const msg = err.message || '';
+
+  if (code === 'storage/canceled' || msg.includes('cancelled')) {
+    return 'Upload was cancelled.';
+  }
+  if (code === 'storage/quota-exceeded') {
+    return 'Storage quota exceeded. Please free up space or contact support.';
+  }
+  if (code === 'storage/unauthenticated' || code === 'storage/unauthorized') {
+    return 'Permission denied. Please ensure you are logged in and try again.';
+  }
+  if (code === 'storage/retry-limit-exceeded' || msg.includes('timeout') || msg.includes('stalled')) {
+    return msg || 'Network timeout. Tap retry to continue uploading.';
+  }
+  if (code === 'storage/unknown' || msg.includes('network') || msg.includes('Failed to fetch')) {
+    return 'Network connection interrupted. Tap retry to continue.';
+  }
+  return msg || 'Upload interrupted. Tap retry to continue.';
+}
+
 /**
  * Upload an attachment to Firebase Storage (with demo/offline fallback).
  */
@@ -293,11 +332,9 @@ export async function uploadAttachment(
   parentId: string,
   file: File,
   uploadedBy: string,
-  options?: {
-    originalQuality?: boolean;
-    onProgress?: (pct: number) => void;
-  }
+  options?: UploadAttachmentOptions
 ): Promise<FileAttachment> {
+  options?.signal?.throwIfAborted();
   const type = getAttachmentType(file);
   const sanitized = sanitizeFileName(file.name);
   const fileId = `att-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
@@ -315,67 +352,141 @@ export async function uploadAttachment(
         processedBlob = file;
       }
     }
+    // Thumbnail generation is strictly optional and must never fail original media upload
     try {
       thumbBlob = await createImageThumbnail(file, 320, 0.6);
-    } catch {}
+    } catch (e) {
+      console.warn('[Attachments] Optional image thumbnail generation skipped:', e);
+    }
   } else if (type === 'video') {
+    // Video thumbnail generation is strictly optional and must never fail original media upload
     try {
       thumbBlob = await generateVideoThumbnailBlob(file);
-    } catch {}
+    } catch (e) {
+      console.warn('[Attachments] Optional video thumbnail generation skipped:', e);
+    }
   }
 
+  options?.signal?.throwIfAborted();
   // 1. Attempt Firebase Storage upload if configured
-  if (isCloudStorageAvailable()) {
+  if (!options?.localOnly && isCloudStorageAvailable()) {
     try {
       const storage = getStorage(app);
       const storageRef = ref(storage, storagePath);
       const uploadTask = uploadBytesResumable(storageRef, processedBlob, {
-        contentType: file.type || 'application/octet-stream',
+        contentType: processedBlob.type || file.type || 'application/octet-stream',
         cacheControl: 'public,max-age=31536000,immutable',
       });
 
+      const startTime = Date.now();
+      const totalTimeoutMs = options?.timeoutMs || 180000; // 3 minutes total
+      const inactivityTimeoutMs = options?.inactivityTimeoutMs || 45000; // 45s without progress
+
+      let lastProgressTime = Date.now();
+      let lastBytesTransferred = 0;
+      let checkInterval: any = null;
+
+      const cleanupTimers = () => {
+        if (checkInterval) {
+          clearInterval(checkInterval);
+          checkInterval = null;
+        }
+      };
+
       const fileAttachment = await new Promise<FileAttachment>((resolve, reject) => {
-        // Fast 6-second timeout to fail fast if Firebase Cloud Storage bucket is unprovisioned
-        const timer = setTimeout(() => {
-          try { uploadTask.cancel(); } catch {}
-          reject(new Error('Storage upload timed out. Engaging inline media pipeline.'));
-        }, 6000);
+        if (options?.signal?.aborted) {
+          try {
+            uploadTask.cancel();
+          } catch {}
+          reject(new Error('Upload was cancelled.'));
+          return;
+        }
+
+        const onAbort = () => {
+          try {
+            uploadTask.cancel();
+          } catch {}
+          cleanupTimers();
+          reject(new Error('Upload was cancelled.'));
+        };
+
+        options?.signal?.addEventListener('abort', onAbort, { once: true });
+
+        // Activity monitor: check progress every 3s
+        checkInterval = setInterval(() => {
+          const now = Date.now();
+          if (now - lastProgressTime > inactivityTimeoutMs) {
+            cleanupTimers();
+            try {
+              uploadTask.cancel();
+            } catch {}
+            reject(
+              new Error(
+                'Upload stalled: no data transferred for 45s. Tap retry to resume.'
+              )
+            );
+          } else if (now - startTime > totalTimeoutMs) {
+            cleanupTimers();
+            try {
+              uploadTask.cancel();
+            } catch {}
+            reject(
+              new Error(
+                'Upload timed out after 3 minutes. Tap retry to continue.'
+              )
+            );
+          }
+        }, 3000);
 
         uploadTask.on(
           'state_changed',
           (snapshot) => {
+            if (snapshot.bytesTransferred > lastBytesTransferred) {
+              lastBytesTransferred = snapshot.bytesTransferred;
+              lastProgressTime = Date.now();
+            }
             if (snapshot.totalBytes > 0) {
-              const progress = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
+              const progress = Math.round(
+                (snapshot.bytesTransferred / snapshot.totalBytes) * 100
+              );
               options?.onProgress?.(progress);
             }
           },
           (error) => {
-            clearTimeout(timer);
-            reject(error);
+            cleanupTimers();
+            options?.signal?.removeEventListener('abort', onAbort);
+            reject(new Error(getFriendlyStorageErrorMessage(error)));
           },
           async () => {
-            clearTimeout(timer);
+            cleanupTimers();
+            options?.signal?.removeEventListener('abort', onAbort);
             try {
               const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
+              if (!downloadUrl) {
+                reject(
+                  new Error('Upload finished but could not retrieve download URL.')
+                );
+                return;
+              }
               resolve({
                 id: fileId,
                 type,
                 path: storagePath,
                 url: downloadUrl,
                 fileName: sanitized,
-                mimeType: file.type || 'application/octet-stream',
+                mimeType: processedBlob.type || file.type || 'application/octet-stream',
                 size: processedBlob.size,
                 uploadedBy,
                 createdAt: new Date().toISOString(),
               });
             } catch (err: any) {
-              reject(err);
+              reject(new Error(getFriendlyStorageErrorMessage(err)));
             }
           }
         );
       });
 
-      // Upload thumbnail blob if generated
+      // Upload thumbnail blob if generated (strictly optional, does not block main upload)
       if (thumbBlob) {
         try {
           const thumbRef = ref(storage, thumbnailPath);
@@ -384,23 +495,29 @@ export async function uploadAttachment(
             cacheControl: 'public,max-age=31536000,immutable',
           });
           const thumbDownloadUrl = await getDownloadURL(thumbRef);
-          fileAttachment.thumbnailUrl = thumbDownloadUrl;
-          fileAttachment.thumbnailPath = thumbnailPath;
+          if (thumbDownloadUrl) {
+            fileAttachment.thumbnailUrl = thumbDownloadUrl;
+            fileAttachment.thumbnailPath = thumbnailPath;
+          }
         } catch (thumbErr) {
-          console.warn('[Attachments] Thumbnail upload warning:', thumbErr);
+          console.warn('[Attachments] Optional thumbnail upload warning:', thumbErr);
         }
       }
 
       return fileAttachment;
-    } catch (storageErr) {
-      console.warn('[Attachments] Cloud Storage bucket unprovisioned or unavailable, deploying inline media pipeline:', storageErr);
+    } catch (storageErr: any) {
+      console.error('[Attachments] Firebase Storage upload error:', storageErr);
+      // Do not silently switch to inline Firestore data URL for ordinary upload failures
+      throw storageErr instanceof Error
+        ? storageErr
+        : new Error(getFriendlyStorageErrorMessage(storageErr));
     }
   }
 
-  // 2. High-speed Direct Inline Media Fallback (works with zero bucket configuration)
+  // 2. High-speed Direct Inline Media Fallback (ONLY used if Cloud Storage is explicitly unprovisioned/disabled)
   options?.onProgress?.(30);
   let inlineBlob = processedBlob;
-  if (type === 'image') {
+  if (type === 'image' && !options?.originalQuality) {
     if (inlineBlob.size > 350 * 1024) {
       try {
         inlineBlob = await compressImage(file, 0.72, 1280);
@@ -411,7 +528,8 @@ export async function uploadAttachment(
         inlineBlob = await compressImage(file, 0.62, 1024);
       } catch {}
     }
-  } else if (inlineBlob.size > 700 * 1024) {
+  }
+  if (inlineBlob.size > 700 * 1024) {
     throw new Error(
       `Direct upload without Cloud Storage requires files under 700KB (current: ${(inlineBlob.size / 1024).toFixed(0)}KB). Please use a shorter clip or configure Firebase Cloud Storage.`
     );
@@ -433,9 +551,9 @@ export async function uploadAttachment(
     type,
     path: `inline/${fileId}`,
     url: dataUrl,
-    thumbnailUrl: thumbUrl || (type === 'image' ? dataUrl : undefined),
+    thumbnailUrl: thumbUrl,
     fileName: sanitized,
-    mimeType: file.type || 'application/octet-stream',
+    mimeType: inlineBlob.type || file.type || 'application/octet-stream',
     size: inlineBlob.size,
     uploadedBy,
     createdAt: new Date().toISOString(),
